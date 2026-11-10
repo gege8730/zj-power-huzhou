@@ -657,20 +657,6 @@ onMounted(async () => {
         };
         disposeConvectionProductLayer = removeConvectionProductLayer;
 
-        const syncConvectionProductExtent = () => {
-            const boundary = mapControlStore.selectedRegionBoundary || adminBoundary;
-            const polygons = collectRegionPolygons(boundary);
-            const [startLon, startLat, endLon, endLat] = getRegionPolygonsLonLatExtent(polygons);
-            if (
-                Number.isFinite(startLon)
-                && Number.isFinite(startLat)
-                && Number.isFinite(endLon)
-                && Number.isFinite(endLat)
-            ) {
-                store.setConvectionProductExtent({ startLon, startLat, endLon, endLat });
-            }
-        };
-
         const renderConvectionProductLayer = () => {
             const map = getOpenLayersMap();
             const productImage = store.mapRenderData.convectionProductImage;
@@ -1044,7 +1030,6 @@ onMounted(async () => {
             mapControlStore.selectedRegionKey,
             mapControlStore.selectedRegionBoundary,
         ], () => {
-            syncConvectionProductExtent();
             renderConvectionProductLayer();
         }, { immediate: true, deep: true });
 

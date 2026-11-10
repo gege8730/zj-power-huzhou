@@ -3,8 +3,8 @@ import { ref, computed } from 'vue'
 import dayjs from 'dayjs'
 import type { Dayjs } from 'dayjs'
 import { getDataFile, seBiaoByCategory } from '@/api/weather'
-import { downloadScmocGridFile, getScmocGridData, getScmocGridFileList } from '@/api/convection'
-import type { ScmocGridExtent, ScmocGridFile } from '@/api/convection'
+import { downloadScmocGridFile, getScmocGridFileList } from '@/api/convection'
+import type { ScmocGridFile } from '@/api/convection'
 
 /** 要素类型 */
 export type FactorType = 'temperature' | 'precipitation' | 'wind' | 'visibility' | 'humidity' | 'cloud' | 'radiation' | 'convection'
@@ -182,19 +182,6 @@ const SCMOC_PROBABILITY_COLOR_CONFIG: MapColorConfig = {
   ],
 }
 
-const SCMOC_LEVEL_COLOR_CONFIG: MapColorConfig = {
-  unit: '等级',
-  fieldName: 'value',
-  stops: [
-    { value: -1, color: '#58780c' },
-    { value: 0, color: '#58780c' },
-    { value: 1, color: '#a4bf2e' },
-    { value: 2, color: '#ffe64d' },
-    { value: 3, color: '#ff9d27' },
-    { value: 4, color: '#ef4d34' },
-  ],
-}
-
 const SCMOC_DETERMINISTIC_COLOR_CONFIG: MapColorConfig = {
   unit: '',
   fieldName: 'value',
@@ -359,8 +346,6 @@ export const useMapStore = defineStore('map', () => {
   const convectionSource = ref<ShortTermWarningData | null>(null)
   const convectionProductFiles = ref<Record<string, ScmocGridFile>>({})
   const convectionProductImageCache = ref<Record<string, Blob>>({})
-  const convectionProductExtent = ref<ScmocGridExtent | null>(null)
-  const convectionProductGridCache = ref<Record<string, any[]>>({})
 
   /** 地图渲染数据 */
   const mapRenderData = ref<MapRenderData>({
@@ -478,8 +463,6 @@ export const useMapStore = defineStore('map', () => {
     }
     convectionProductFiles.value = {}
     convectionProductImageCache.value = {}
-    convectionProductGridCache.value = {}
-    convectionProductExtent.value = null
     mapRenderData.value.convectionProductImage = null
     clearCache()
   }
@@ -582,42 +565,23 @@ export const useMapStore = defineStore('map', () => {
     const currentTimeFile = timeline.value.currentLabel.filePath
     if (isConvectionImageProduct.value) {
       const file = convectionProductFiles.value[currentTimeFile]
-      const extent = convectionProductExtent.value
-      if (!file || !extent) {
+      if (!file) {
         mapRenderData.value.gridData = null
         mapRenderData.value.convectionProductImage = null
-        mapRenderData.value.error = file ? null : '当前强对流产品时次不存在'
+        mapRenderData.value.error = '当前强对流产品时次不存在'
         return
       }
 
-      const gridCacheKey = [
-        file.prodCode,
-        file.ptime,
-        extent.startLon,
-        extent.startLat,
-        extent.endLon,
-        extent.endLat,
-      ].join('_')
       mapRenderData.value.loading = true
       mapRenderData.value.error = null
       mapRenderData.value.gridData = null
       mapRenderData.value.convectionData = null
+      mapRenderData.value.colorConfig = getScmocColorConfig(file.prodCode)
 
       try {
-        const gridRequestParams = {
-          prodCode: file.prodCode,
-          ptime: file.ptime,
-          ...extent,
-          dataFormat: 'json',
-        }
-        if (file.prodCode.endsWith('-PRO') || file.prodCode.endsWith('-VAL')) {
-          console.log(
-            '[SCMOC] 格点接口请求参数 getNafpNwfdScmocOfGridDataByProdCodeAndTime:',
-            gridRequestParams,
-          )
-        }
-        const grids = convectionProductGridCache.value[gridCacheKey]
-          || (await getScmocGridData(gridRequestParams)).DS
+        const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
+        const blob = convectionProductImageCache.value[imageCacheKey]
+          || await downloadScmocGridFile({ ptime: file.ptime, filePath: file.filePath })
         if (
           requestSerial !== mapDataRequestSerial
           || requestProductMode !== productMode.value
@@ -626,53 +590,19 @@ export const useMapStore = defineStore('map', () => {
         ) {
           return
         }
-        convectionProductGridCache.value[gridCacheKey] = grids
-        const rawGrid = grids[timeline.value.currentIndex]
-        if (!rawGrid) {
-          throw new Error('当前产品时次缺少格点数据')
+        convectionProductImageCache.value[imageCacheKey] = blob
+        mapRenderData.value.convectionProductImage = {
+          blob,
+          filePath: file.filePath,
+          ptime: file.ptime,
+          validTime: file.validTime,
         }
-        if (file.prodCode.endsWith('-PRO') || file.prodCode.endsWith('-VAL')) {
-          console.groupCollapsed(
-            `[SCMOC] ${currentFactor.value.name}${currentOption.value} `
-              + `${timeline.value.currentLabel.dateTime}`,
-          )
-          console.log('请求参数:', {
-            prodCode: file.prodCode,
-            ptime: file.ptime,
-            validTime: file.validTime,
-            ...extent,
-            dataFormat: 'json',
-          })
-          console.log('接口返回的全部时效格点:', grids)
-          console.log('当前时效格点:', rawGrid)
-          console.groupEnd()
-        }
-        mapRenderData.value.gridData = normalizeScmocGridData(rawGrid)
-        mapRenderData.value.colorConfig = getScmocColorConfig(file.prodCode)
-        mapRenderData.value.convectionProductImage = null
         mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      } catch (error: any) {
+      } catch (imageError: any) {
         if (requestSerial !== mapDataRequestSerial) return
-        console.error('Failed to load convection product grid:', error)
-        try {
-          const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
-          const blob = convectionProductImageCache.value[imageCacheKey]
-            || await downloadScmocGridFile({ ptime: file.ptime, filePath: file.filePath })
-          if (requestSerial !== mapDataRequestSerial) return
-          convectionProductImageCache.value[imageCacheKey] = blob
-          mapRenderData.value.convectionProductImage = {
-            blob,
-            filePath: file.filePath,
-            ptime: file.ptime,
-            validTime: file.validTime,
-          }
-          mapRenderData.value.error = null
-        } catch (imageError: any) {
-          if (requestSerial !== mapDataRequestSerial) return
-          mapRenderData.value.convectionProductImage = null
-          mapRenderData.value.error = imageError.message || '强对流产品数据加载失败'
-          console.error('Failed to load convection product image fallback:', imageError)
-        }
+        mapRenderData.value.convectionProductImage = null
+        mapRenderData.value.error = imageError.message || '强对流产品数据加载失败'
+        console.error('Failed to load convection product image:', imageError)
       } finally {
         if (requestSerial === mapDataRequestSerial) {
           mapRenderData.value.loading = false
@@ -967,22 +897,6 @@ export const useMapStore = defineStore('map', () => {
     }
   }
 
-  /** 地区选择变化时，使用该地区的外接范围重新请求 SCMOC 原始格点 */
-  function setConvectionProductExtent(extent: ScmocGridExtent) {
-    const previous = convectionProductExtent.value
-    const changed = !previous
-      || previous.startLon !== extent.startLon
-      || previous.startLat !== extent.startLat
-      || previous.endLon !== extent.endLon
-      || previous.endLat !== extent.endLat
-    if (!changed) return
-
-    convectionProductExtent.value = extent
-    if (isConvectionImageProduct.value && timeline.value.currentLabel.filePath) {
-      void refreshMapData()
-    }
-  }
-
   /**
    * 根据当前要素从接口获取色标，并按当前 ele 匹配 alias。
    * 若没有 alias 匹配项，则使用该 category 返回的第一条色标。
@@ -1109,7 +1023,6 @@ export const useMapStore = defineStore('map', () => {
     setColorConfig,
     setConvectionWarningData,
     loadConvectionProductTimeline,
-    setConvectionProductExtent,
     loadCurrentColorConfig,
     clearCache,
     clearError,
@@ -1127,38 +1040,11 @@ function formatScmocValidTime(ptime: string, validTime: number) {
   return start.add(Number(validTime) || 0, 'hour').format('YYYY-MM-DD HH:mm:ss')
 }
 
-function normalizeScmocGridData(grid: {
-  startLon: number
-  startLat: number
-  endLon: number
-  endLat: number
-  lonStep: number
-  latStep: number
-  lonLength: number
-  latLength: number
-  values: number[]
-}) {
-  return {
-    nx: grid.lonLength,
-    ny: grid.latLength,
-    startLon: grid.startLon,
-    endLon: grid.endLon,
-    startLat: grid.startLat,
-    endLat: grid.endLat,
-    lonStep: grid.lonStep,
-    latStep: grid.latStep,
-    // -1 是产品有效编码；9999 是接口返回的无有效数据标记。
-    missingValue: 9999,
-    v: grid.values,
-  }
-}
-
 function getScmocColorConfig(prodCode: string): MapColorConfig {
-  const source = prodCode.endsWith('-PRO')
-    ? SCMOC_PROBABILITY_COLOR_CONFIG
-    : prodCode.endsWith('-VAL')
-      ? SCMOC_DETERMINISTIC_COLOR_CONFIG
-      : SCMOC_LEVEL_COLOR_CONFIG
+  // 强对流产品只有概率（-PRO）与确定性（-VAL）两类，色标仅用于前端图例
+  const source = prodCode.endsWith('-VAL')
+    ? SCMOC_DETERMINISTIC_COLOR_CONFIG
+    : SCMOC_PROBABILITY_COLOR_CONFIG
   return {
     ...source,
     fieldName: prodCode,

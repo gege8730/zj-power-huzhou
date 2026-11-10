@@ -16,25 +16,6 @@ export interface ScmocGridFile {
   validTime: number
 }
 
-export interface ScmocGridData {
-  startLon: number
-  startLat: number
-  endLon: number
-  endLat: number
-  lonStep: number
-  latStep: number
-  lonLength: number
-  latLength: number
-  values: number[]
-}
-
-export interface ScmocGridExtent {
-  startLon: number
-  startLat: number
-  endLon: number
-  endLat: number
-}
-
 interface ScmocGridFileListParams {
   prodCode: string
   startTime?: string
@@ -64,16 +45,4 @@ export async function downloadScmocGridFile(params: Pick<ScmocGridFile, 'ptime' 
     blob,
   })
   return blob
-}
-
-export async function getScmocGridData(
-  params: Pick<ScmocGridFile, 'prodCode' | 'ptime'> & ScmocGridExtent,
-) {
-  const requestParams = { ...params, dataFormat: 'json' }
-  const response = await get<ScmocGridData[]>(
-    '/SJFW20261027105726/getNafpNwfdScmocOfGridDataByProdCodeAndTime',
-    requestParams,
-  )
-  logScmocResponse('3 原始格点 getNafpNwfdScmocOfGridDataByProdCodeAndTime', requestParams, response)
-  return response
 }
