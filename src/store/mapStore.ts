@@ -5,6 +5,7 @@ import type { Dayjs } from 'dayjs'
 import { getDataFile, seBiaoByCategory } from '@/api/weather'
 import { downloadScmocGridFile, getScmocGridFileList } from '@/api/convection'
 import type { ScmocGridFile } from '@/api/convection'
+import { parseScmocPngData, SCMOC_PNG_MISSING_VALUE } from '@/utils/scmocPng'
 
 /** 要素类型 */
 export type FactorType = 'temperature' | 'precipitation' | 'wind' | 'visibility' | 'humidity' | 'cloud' | 'radiation' | 'convection'
@@ -98,7 +99,7 @@ export interface ConvectionRenderData {
   frames: Record<string, Record<string, ConvectionRiskLevel>>
 }
 
-export interface ConvectionProductImage {
+export interface ConvectionProductFile {
   blob: Blob
   filePath: string
   ptime: string
@@ -110,8 +111,6 @@ export interface MapRenderData {
   /** 网格数据 */
   gridData: any | null
   convectionData: ConvectionRenderData | null
-  /** 强对流 SCMOC 预生成产品图 */
-  convectionProductImage: ConvectionProductImage | null
   /** 边界数据 */
   boundaryData: any | null
   /** 颜色配置 */
@@ -159,11 +158,13 @@ const FORECAST_FACTORS: FactorConfig[] = [
  * 强对流专题要素清单。
  * 「风险」的综合/暴雨/大风共用短临告警接口，暴雨、大风暂为 mock，其余产品的 ele 留空，
  * 由 DashboardView 统一提示“该产品开发中”。
+ * 「要素预报」使用 SCMOC 72 小时产品（3 小时间隔），前端只截取未来 24 小时，
+ * 取值与确定性预报复用同一套编码：-1 = 不出现，正数（暴雨 63 / 大风 61）= 出现。
  */
 const CONVECTION_FACTORS: FactorConfig[] = [
   { type: 'convection', name: '风险', options: ['综合', '暴雨', '大风'], ele: ['STRONGCONV_COMPOSITE', 'STRONGCONV_RAIN', 'STRONGCONV_WIND'], stationEle: ['', '', ''], eleDuration: ['10MIN', '10MIN', '10MIN'] },
-  { type: 'precipitation', name: '暴雨', options: ['实况', '要素预报', '概率预报', '确定性预报'], ele: ['R', 'Pr01', '', ''], stationEle: ['R1', '', '', ''], eleDuration: ['H', 'H', 'H', 'H'], scmocProdCode: ['', '', 'SCMOC-RAT-PRO', 'SCMOC-RAT-VAL'] },
-  { type: 'wind', name: '大风', options: ['实况', '要素预报', '概率预报', '确定性预报'], ele: ['EXMAXWINDV', 'WindEx', '', ''], stationEle: ['WSIM1', '', '', ''], eleDuration: ['H', 'H', 'H', 'H'], scmocProdCode: ['', '', 'SCMOC-SMG-PRO', 'SCMOC-SMG-VAL'] },
+  { type: 'precipitation', name: '暴雨', options: ['实况', '要素预报', '概率预报', '确定性预报'], ele: ['R', 'Pr01', '', ''], stationEle: ['R1', '', '', ''], eleDuration: ['H', 'H', 'H', 'H'], scmocProdCode: ['', 'SCMOC-RAT', 'SCMOC-RAT-PRO', 'SCMOC-RAT-VAL'] },
+  { type: 'wind', name: '大风', options: ['实况', '要素预报', '概率预报', '确定性预报'], ele: ['EXMAXWINDV', 'WindEx', '', ''], stationEle: ['WSIM1', '', '', ''], eleDuration: ['H', 'H', 'H', 'H'], scmocProdCode: ['', 'SCMOC-SMG', 'SCMOC-SMG-PRO', 'SCMOC-SMG-VAL'] },
   { type: 'convection', name: '雷达', options: ['实况', '雷达外推'], ele: ['', ''], stationEle: ['', ''], eleDuration: ['H', 'H'] },
   { type: 'convection', name: '雷电', options: ['实况', '概率预报', '确定性预报'], ele: ['', '', ''], stationEle: ['', '', ''], eleDuration: ['10MIN', 'H', 'H'], scmocProdCode: ['', 'SCMOC-SSM-PRO', 'SCMOC-SSM-VAL'] },
   { type: 'convection', name: '冰雹', options: ['概率预报', '确定性预报'], ele: ['', ''], stationEle: ['', ''], eleDuration: ['H', 'H'], scmocProdCode: ['SCMOC-HAIL-PRO', 'SCMOC-HAIL-VAL'] },
@@ -216,14 +217,14 @@ export const useMapStore = defineStore('map', () => {
     () => currentFactor.value.scmocProdCode?.[currentOptionIndex.value] || '',
   )
 
-  /** 强对流专题使用 SCMOC 预生成 PNG 产品图的要素 */
+  /** 强对流专题使用 SCMOC 预生成 PNG 产品的要素（前端解析成格点后渲染） */
   const isConvectionImageProduct = computed(
     () => scene.value === 'convection' && Boolean(currentScmocProdCode.value),
   )
 
-  /** SCMOC 确定性预报使用“出现 / 不出现”二值产品编码 */
-  const isConvectionDeterministicProduct = computed(
-    () => isConvectionImageProduct.value && currentScmocProdCode.value.endsWith('-VAL'),
+  /** SCMOC 分类产品（要素预报 / 确定性预报）使用“出现 / 不出现”编码 */
+  const isConvectionCategoricalProduct = computed(
+    () => isConvectionImageProduct.value && !currentScmocProdCode.value.endsWith('-PRO'),
   )
 
   /** 强对流专题里复用常规网格产品的要素 */
@@ -248,11 +249,6 @@ export const useMapStore = defineStore('map', () => {
       && currentOptionIndex.value === 0,
   )
 
-  /** 强对流暴雨/大风「要素预报」：复用首页预报网格（Pr01 / WindEx），未来 24 小时逐小时 */
-  const isConvectionGridForecast = computed(
-    () => isConvectionGridFactor.value && currentOptionIndex.value === 1,
-  )
-
   /** 强对流「风险」栏：底部提供 0-2h（实况）/ 0-24h（预报）两个标签 */
   const isConvectionRiskFactor = computed(
     () => scene.value === 'convection' && currentFactor.value.name === '风险',
@@ -260,12 +256,12 @@ export const useMapStore = defineStore('map', () => {
 
   /** 强对流里的要素/概率/确定性预报选项：底部标签显示“预报”，时间轴从第一档开始 */
   const isConvectionForecastOption = computed(
-    () => isConvectionImageProduct.value || isConvectionGridForecast.value,
+    () => isConvectionImageProduct.value,
   )
 
-  /** 是否预报模式（强对流专题里的网格要素按实况处理，仅「要素预报」选项例外） */
+  /** 是否预报模式（强对流专题里的网格要素按实况处理，预报类产品走 SCMOC 产品时间轴） */
   const isForecastMode = computed(
-    () => productMode.value === 'forecast' && (!isConvectionGridFactor.value || isConvectionGridForecast.value),
+    () => productMode.value === 'forecast' && !isConvectionGridFactor.value,
   )
 
   /** 当前选中要素配置 */
@@ -351,7 +347,6 @@ export const useMapStore = defineStore('map', () => {
   const mapRenderData = ref<MapRenderData>({
     gridData: null,
     convectionData: null,
-    convectionProductImage: null,
     boundaryData: null,
     colorConfig: null,
     loading: false,
@@ -384,9 +379,6 @@ export const useMapStore = defineStore('map', () => {
     if (!time.isValid()) return ''
 
     if (isConvectionGridFactor.value) {
-      if (isConvectionGridForecast.value) {
-        return `${time.format('YYYY年MM月DD日HH时')} ${currentFactor.value.name}要素预报分布图`
-      }
       const gridTitle = currentFactor.value.type === 'wind' ? '大风实况分布图' : '暴雨实况分布图'
       return `${time.format('YYYY年MM月DD日HH时')} ${gridTitle}`
     }
@@ -463,7 +455,6 @@ export const useMapStore = defineStore('map', () => {
     }
     convectionProductFiles.value = {}
     convectionProductImageCache.value = {}
-    mapRenderData.value.convectionProductImage = null
     clearCache()
   }
 
@@ -486,9 +477,9 @@ export const useMapStore = defineStore('map', () => {
       }
     }
     currentSelection.value = nextSelection
-    mapRenderData.value.colorConfig = null
     mapRenderData.value.gridData = null
-    mapRenderData.value.convectionProductImage = null
+    mapRenderData.value.convectionData = null
+    mapRenderData.value.colorConfig = null
     mapRenderData.value.loading = false
     if (isConvectionMode.value) {
       mapRenderData.value.convectionData = null
@@ -514,7 +505,6 @@ export const useMapStore = defineStore('map', () => {
     setTimelineLabels([])
     mapRenderData.value.gridData = null
     mapRenderData.value.convectionData = null
-    mapRenderData.value.convectionProductImage = null
     mapRenderData.value.colorConfig = null
     mapRenderData.value.loading = false
     mapRenderData.value.error = null
@@ -567,7 +557,6 @@ export const useMapStore = defineStore('map', () => {
       const file = convectionProductFiles.value[currentTimeFile]
       if (!file) {
         mapRenderData.value.gridData = null
-        mapRenderData.value.convectionProductImage = null
         mapRenderData.value.error = '当前强对流产品时次不存在'
         return
       }
@@ -582,6 +571,7 @@ export const useMapStore = defineStore('map', () => {
         const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
         const blob = convectionProductImageCache.value[imageCacheKey]
           || await downloadScmocGridFile({ ptime: file.ptime, filePath: file.filePath })
+        const grid = await parseScmocPngData(blob)
         if (
           requestSerial !== mapDataRequestSerial
           || requestProductMode !== productMode.value
@@ -591,18 +581,29 @@ export const useMapStore = defineStore('map', () => {
           return
         }
         convectionProductImageCache.value[imageCacheKey] = blob
-        mapRenderData.value.convectionProductImage = {
-          blob,
-          filePath: file.filePath,
-          ptime: file.ptime,
-          validTime: file.validTime,
+        // gridfield 只接受普通数组形式的 v，Float32Array 会被判为缺少主数据
+        mapRenderData.value.gridData = {
+          element: '',
+          fileName: file.filePath,
+          title: '',
+          reportTime: '',
+          nx: grid.meta.width,
+          ny: grid.meta.height,
+          startLon: grid.meta.sLon,
+          endLon: grid.meta.eLon,
+          startLat: grid.meta.sLat,
+          endLat: grid.meta.eLat,
+          lonStep: grid.meta.lonStep,
+          latStep: grid.meta.latStep,
+          missingValue: SCMOC_PNG_MISSING_VALUE,
+          v: Array.from(grid.values),
         }
         mapRenderData.value.lastUpdateTime = new Date().toISOString()
       } catch (imageError: any) {
         if (requestSerial !== mapDataRequestSerial) return
-        mapRenderData.value.convectionProductImage = null
-        mapRenderData.value.error = imageError.message || '强对流产品数据加载失败'
-        console.error('Failed to load convection product image:', imageError)
+        mapRenderData.value.gridData = null
+        mapRenderData.value.error = imageError.message || '强对流产品数据解析失败'
+        console.error('Failed to load convection product png:', imageError)
       } finally {
         if (requestSerial === mapDataRequestSerial) {
           mapRenderData.value.loading = false
@@ -838,7 +839,6 @@ export const useMapStore = defineStore('map', () => {
     mapRenderData.value.error = null
     mapRenderData.value.gridData = null
     mapRenderData.value.convectionData = null
-    mapRenderData.value.convectionProductImage = null
 
     try {
       const fileListRequestParams = {
@@ -889,7 +889,6 @@ export const useMapStore = defineStore('map', () => {
       if (requestSelection !== currentSelection.value) return
       convectionProductFiles.value = {}
       setTimelineLabels([])
-      mapRenderData.value.convectionProductImage = null
       mapRenderData.value.error = error.message || '强对流产品时次加载失败'
       console.error('Failed to load convection product timeline:', error)
     } finally {
@@ -986,14 +985,13 @@ export const useMapStore = defineStore('map', () => {
     factors,
     productMode,
     isForecastMode,
-    isConvectionGridForecast,
     isConvectionForecastOption,
     isConvectionRiskFactor,
     isConvectionMode,
     isConvectionRiskView,
     isConvectionLightningLive,
     isConvectionImageProduct,
-    isConvectionDeterministicProduct,
+    isConvectionCategoricalProduct,
     currentFactorType,
     currentSelection,
     currentFactor,
@@ -1041,10 +1039,10 @@ function formatScmocValidTime(ptime: string, validTime: number) {
 }
 
 function getScmocColorConfig(prodCode: string): MapColorConfig {
-  // 强对流产品只有概率（-PRO）与确定性（-VAL）两类，色标仅用于前端图例
-  const source = prodCode.endsWith('-VAL')
-    ? SCMOC_DETERMINISTIC_COLOR_CONFIG
-    : SCMOC_PROBABILITY_COLOR_CONFIG
+  // 概率产品（-PRO）用百分比色标；要素预报 / 确定性预报是“出现 / 不出现”分类编码
+  const source = prodCode.endsWith('-PRO')
+    ? SCMOC_PROBABILITY_COLOR_CONFIG
+    : SCMOC_DETERMINISTIC_COLOR_CONFIG
   return {
     ...source,
     fieldName: prodCode,

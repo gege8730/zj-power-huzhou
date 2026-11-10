@@ -1,6 +1,6 @@
 <template>
   <div
-    v-if="store.isConvectionDeterministicProduct"
+    v-if="store.isConvectionCategoricalProduct"
     class="deterministic-legend"
     :class="{ 'with-electric-line-legend': layerStore.electricLineLegendVisible }"
   >

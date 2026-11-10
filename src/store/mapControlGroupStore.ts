@@ -252,10 +252,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     () => getItem("stationValue")?.checked ?? true,
   );
   /** 强对流的要素/概率/确定性预报不提供填色开关，且默认不显示数值 */
-  const fillControlHidden = computed(() => {
-    const mapStore = useMapStore();
-    return mapStore.isConvectionImageProduct || mapStore.isConvectionGridForecast;
-  });
+  const fillControlHidden = computed(() => useMapStore().isConvectionImageProduct);
   const gridFillEnabled = computed(
     () => fillControlHidden.value || (getGroup("fill")?.enabled ?? true),
   );
