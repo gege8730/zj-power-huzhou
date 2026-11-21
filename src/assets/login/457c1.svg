@@ -1,0 +1,10 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="780" height="620" viewBox="0 0 780 620" fill="none" xmlns="http://www.w3.org/2000/svg">
+<ellipse id="Breathing blue atmosphere" cx="390" cy="310" rx="390" ry="310" fill="url(#paint0_radial_0_115)"/>
+<defs>
+<radialGradient id="paint0_radial_0_115" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(390 310) scale(390 310)">
+<stop stop-color="#08618A" stop-opacity="0.3"/>
+<stop offset="0.6" stop-color="#0B3159" stop-opacity="0.14"/>
+<stop offset="1" stop-color="#060C16" stop-opacity="0"/>
+</radialGradient>
+</defs>
+</svg>

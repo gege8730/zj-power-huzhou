@@ -30,22 +30,32 @@
         <div class="home7_temp nightTempText">
           {{ value.wd02cn }}
         </div>
-        <div class="home7_temp nightTempText">
+        <div v-if="showWindLevel" class="home7_temp nightTempText">
           {{ value.ws02cn }}
         </div>
       </div>
     </div>
   </div>
-  <p class="btm_tip">智能网格客观预报产品，未经人工校正</p>
+  <p v-if="showTip" class="btm_tip">智能网格客观预报产品，未经人工校正</p>
 </template>
 
 <script setup lang="ts">
 import { computed, watch } from 'vue';
 import EChart from '../common/EChart.vue';
 
-const props = defineProps<{
-  listArray: any[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    listArray: any[];
+    /** 底部小字提示，首页七天预报面板不显示 */
+    showTip?: boolean;
+    /** 夜间风力文字，首页设计稿只保留风向 */
+    showWindLevel?: boolean;
+  }>(),
+  {
+    showTip: true,
+    showWindLevel: true,
+  },
+);
 
 function formatDate(dateTime: string) {
   const str = String(dateTime || '');

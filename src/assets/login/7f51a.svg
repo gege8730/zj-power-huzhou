@@ -1,0 +1,20 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="519.14" height="445.31" viewBox="0 0 519.14 445.31" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Orbit-arcs">
+<path id="Vector" d="M8.06943 303.127C-26.4306 251.377 59.8194 162.827 188.619 103.027C319.719 42.0767 472.669 39.7767 509.469 85.7767C548.569 135.227 458.869 228.377 328.919 290.477C204.719 349.127 48.3194 357.177 8.06943 303.127Z" stroke-width="0.8625" stroke="url(#paint0_linear_0_55)"/>
+<path id="Vector_2" d="M167.919 4.12673C221.969 -17.7233 316.269 58.1767 380.669 170.877C450.819 292.777 464.619 408.927 417.469 438.827C368.019 467.577 273.719 391.677 207.019 277.827C141.469 165.127 119.619 36.3267 167.919 4.12673Z" stroke-width="0.7475" stroke="url(#paint1_linear_0_55)"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_55" x1="0.431124" y1="339.42" x2="241.695" y2="-98.6158" gradientUnits="userSpaceOnUse">
+<stop stop-color="#296075" stop-opacity="0.06"/>
+<stop offset="0.45" stop-color="#467E91" stop-opacity="0.46"/>
+<stop offset="0.75" stop-color="#8BC1D0" stop-opacity="0.58"/>
+<stop offset="1" stop-color="#30586F" stop-opacity="0.05"/>
+</linearGradient>
+<linearGradient id="paint1_linear_0_55" x1="141.777" y1="444.936" x2="555.719" y2="162.507" gradientUnits="userSpaceOnUse">
+<stop stop-color="#296075" stop-opacity="0.06"/>
+<stop offset="0.45" stop-color="#467E91" stop-opacity="0.46"/>
+<stop offset="0.75" stop-color="#8BC1D0" stop-opacity="0.58"/>
+<stop offset="1" stop-color="#30586F" stop-opacity="0.05"/>
+</linearGradient>
+</defs>
+</svg>

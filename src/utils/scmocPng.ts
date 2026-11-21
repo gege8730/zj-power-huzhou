@@ -43,6 +43,10 @@ export interface ScmocPngGrid {
 /** 无效值标记，与网格接口的缺测值保持一致 */
 export const SCMOC_PNG_MISSING_VALUE = 999999
 
+/** 解码后数值的哨兵上限：真实要素值域（降水 mm / 风速 m/s / dBZ / 概率 %）都远小于 9999，
+ *  达到或超过该值的格子是产品侧的越界/缺测填充（SCMOC 系列用 9999），统一归为缺测 */
+const SCMOC_PNG_INVALID_THRESHOLD = 9999
+
 /** 自定义 Base64 字符映射表：A-Z、a-z、0-9、+、/、= */
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/='
 
@@ -102,7 +106,9 @@ export async function parseScmocPngData(blob: Blob): Promise<ScmocPngGrid> {
       continue
     }
 
-    values[target] = (r + g * 255 + b * 65025) / scale - meta.addOffset
+    const rawValue = (r + g * 255 + b * 65025) / scale - meta.addOffset
+    // 产品侧的缺测填充不是纯白，而是数值 9999（SCMOC 系列），统一归为缺测
+    values[target] = rawValue >= SCMOC_PNG_INVALID_THRESHOLD ? SCMOC_PNG_MISSING_VALUE : rawValue
   }
 
   const grid: ScmocPngGrid = { meta, values }
@@ -150,7 +156,9 @@ function readHeaderChars(
       + BASE64_ALPHABET[data[offset + 1]]
       + BASE64_ALPHABET[data[offset + 2]]
   }
-  return encoded.slice(0, headerLength)
+  const header = encoded.slice(0, headerLength)
+  console.log('[SCMOC PNG] 头部 Base64', header)
+  return header
 }
 
 function decodeMeta(encoded: string): ScmocPngMeta {

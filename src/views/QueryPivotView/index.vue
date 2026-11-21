@@ -74,7 +74,12 @@
       </aside>
 
       <main class="pivot-main">
-        <RouterView />
+        <!-- 缓存子路由：数据查询页挂载时会自动跑两次整城查询，来回切换不必重跑 -->
+        <RouterView v-slot="{ Component }">
+          <keep-alive>
+            <component :is="Component" />
+          </keep-alive>
+        </RouterView>
       </main>
     </div>
   </div>

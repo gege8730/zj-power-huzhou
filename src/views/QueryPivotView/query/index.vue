@@ -28,8 +28,14 @@
         </div>
       </div>
       <div class="top-actions">
-        <!-- 数据下载暂未开放 -->
-        <el-button class="action-btn" type="primary" disabled title="暂未开放">
+        <!-- 数据下载：导出当前查询结果，表头结构与表格一致 -->
+        <el-button
+          class="action-btn"
+          type="primary"
+          :disabled="!canDownload"
+          :title="canDownload ? '导出当前查询结果为 Excel' : '暂无可导出的查询结果'"
+          @click="handleDownload"
+        >
           <img src="../../../assets/queryPivot/download.png" class="btn-icon" />
           数据下载
         </el-button>
@@ -319,6 +325,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { ElMessage } from "element-plus";
 import dayjs from "dayjs";
+import { columnLetter, downloadXlsx } from "@/utils/xlsxExport";
 import {
   getHzElectriCityStationTownWeather,
   getHzElectriCityForecastTownWeather,
@@ -352,13 +359,14 @@ interface LiveFactorOption {
 
 const liveFactorSets: Record<string, LiveFactorOption[]> = {
   hourly: [
-    { value: "weather", label: "天气现象", element: "ww", supported: true },
+    // 天气现象与预报查询的天气一致：接口暂未提供，默认置灰不可选
+    { value: "weather", label: "天气现象", element: "ww", supported: false },
     { value: "hourlyRain", label: "小时降水", element: "pre", supported: true },
     { value: "maxWind", label: "极大风", element: "windEx", supported: true },
     { value: "avgTemp", label: "平均气温", element: "tem", supported: true },
   ],
   period: [
-    { value: "weather", label: "天气现象", element: "ww", supported: true },
+    { value: "weather", label: "天气现象", element: "ww", supported: false },
     { value: "totalRain", label: "累计降水", element: "pre", supported: true },
     { value: "maxWind", label: "极大风", element: "windEx", supported: true },
     { value: "avgTemp", label: "平均气温", element: "tem", supported: true },
@@ -445,7 +453,8 @@ const liveForm = reactive({
   endDate: INITIAL_LIVE_RANGE.endDate,
   endHour: INITIAL_LIVE_RANGE.endHour,
   queryMode: "hourly",
-  factors: ["weather", "hourlyRain", "maxWind", "avgTemp"],
+  // 天气现象默认不勾选（与预报查询一致，接口暂不支持该要素）
+  factors: ["hourlyRain", "maxWind", "avgTemp"],
 });
 
 watch(
@@ -849,6 +858,169 @@ function handleClear() {
   liveError.value = "";
   forecastError.value = "";
   ElMessage.info("已清空");
+}
+
+/** 结果表格的表头结构（区县/街道 → 实况数据[时次][要素] → 预报数据[时段][要素]） */
+interface ExportColumn {
+  /** 列标题（最细一级） */
+  label: string;
+  /** 取值：实况为 liveData[slot][key]，预报表头为行上的字段名 */
+  read: (row: ResultRow) => string;
+}
+
+const canDownload = computed(() => resultRows.value.length > 0);
+
+/** 导出用单元格：数值要素写成数字（Excel 里可直接求和），"-" 等占位保持文本 */
+function toCellValue(value: string): string | number {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  // 只认普通十进制（可带负号），排除 01、1,234、15:00-16:00 这类
+  if (!/^-?(0|[1-9]\d*)(\.\d+)?$/.test(text)) return text;
+  const numeric = Number(text);
+  return Number.isFinite(numeric) ? numeric : text;
+}
+
+function buildExportColumns(): { live: Array<ExportColumn & { slot: string }>; forecast: ExportColumn[] } {
+  const live: Array<ExportColumn & { slot: string }> = [];
+  if (hasLiveColumns.value) {
+    const visible = liveColumnVisible.value;
+    timeSlots.value.forEach((slot) => {
+      if (visible.weather) {
+        live.push({ slot, label: "天气状况", read: (row) => row.liveData?.[slot]?.weather ?? "-" });
+      }
+      if (visible.temp) {
+        live.push({ slot, label: "气温(℃)", read: (row) => row.liveData?.[slot]?.temp ?? "-" });
+      }
+      if (visible.rain) {
+        live.push({ slot, label: rainColumnLabel.value, read: (row) => row.liveData?.[slot]?.rain ?? "-" });
+      }
+      if (visible.wind) {
+        live.push({ slot, label: "极大风速(m/s)", read: (row) => row.liveData?.[slot]?.wind ?? "-" });
+      }
+    });
+  }
+
+  const forecast: ExportColumn[] = [];
+  if (hasForecastColumns.value) {
+    const visible = forecastColumnVisible.value;
+    if (visible.weather) forecast.push({ label: "天气状况", read: (row) => row.forecastWeather || "-" });
+    if (visible.temp) forecast.push({ label: "气温(℃)", read: (row) => row.forecastTemp || "-" });
+    if (visible.rain) forecast.push({ label: "累计降水量(mm)", read: (row) => row.forecastRain || "-" });
+    if (visible.wind) forecast.push({ label: "极大风速(m/s)", read: (row) => row.forecastWind || "-" });
+  }
+
+  return { live, forecast };
+}
+
+function handleDownload() {
+  const rows = resultRows.value;
+  if (!rows.length) {
+    ElMessage.warning("暂无可下载的查询结果，请先查询");
+    return;
+  }
+
+  const { live, forecast } = buildExportColumns();
+  const totalColumns = 2 + live.length + forecast.length;
+  // 有数据分组时表头三级（分组 → 时次/时段 → 要素），否则只有一级
+  const headerRowCount = live.length || forecast.length ? 3 : 1;
+  const headerRows: string[][] = Array.from({ length: headerRowCount }, () =>
+    new Array<string>(totalColumns).fill(""),
+  );
+  const merges: string[] = [];
+
+  headerRows[0][0] = "区县";
+  headerRows[0][1] = "街道";
+  if (headerRowCount > 1) {
+    merges.push(`A1:A${headerRowCount}`, `B1:B${headerRowCount}`);
+  }
+
+  const letter = columnLetter;
+  let cursor = 2;
+
+  if (live.length) {
+    headerRows[0][cursor] = "实况数据";
+    if (headerRowCount > 1 && live.length > 1) {
+      merges.push(`${letter(cursor)}1:${letter(cursor + live.length - 1)}1`);
+    }
+    // 第二行：每个时次合并其下的要素列
+    const liveStart = cursor;
+    let slotStart = liveStart;
+    while (slotStart < liveStart + live.length) {
+      const slot = live[slotStart - liveStart].slot;
+      let slotEnd = slotStart;
+      while (slotEnd + 1 < liveStart + live.length && live[slotEnd + 1 - liveStart].slot === slot) {
+        slotEnd += 1;
+      }
+      headerRows[1][slotStart] = slot;
+      if (slotEnd > slotStart) {
+        merges.push(`${letter(slotStart)}2:${letter(slotEnd)}2`);
+      }
+      slotStart = slotEnd + 1;
+    }
+    live.forEach((column, index) => {
+      headerRows[2][liveStart + index] = column.label;
+    });
+    cursor += live.length;
+  }
+
+  if (forecast.length) {
+    headerRows[0][cursor] = "预报数据";
+    if (headerRowCount > 1 && forecast.length > 1) {
+      merges.push(`${letter(cursor)}1:${letter(cursor + forecast.length - 1)}1`);
+    }
+    if (headerRowCount > 1) {
+      headerRows[1][cursor] = forecastRangeLabel.value;
+      if (forecast.length > 1) {
+        merges.push(`${letter(cursor)}2:${letter(cursor + forecast.length - 1)}2`);
+      }
+    }
+    forecast.forEach((column, index) => {
+      headerRows[headerRowCount - 1][cursor + index] = column.label;
+    });
+  }
+
+  // 数据行：区县连续相同则纵向合并
+  const dataStartRow = headerRowCount + 1;
+  const dataRows: Array<Array<string | number>> = rows.map((row) => [
+    row.district,
+    row.street,
+    ...live.map((column) => toCellValue(column.read(row))),
+    ...forecast.map((column) => toCellValue(column.read(row))),
+  ]);
+
+  let rowCursor = 0;
+  while (rowCursor < rows.length) {
+    let end = rowCursor;
+    while (end + 1 < rows.length && rows[end + 1].district === rows[rowCursor].district) {
+      end += 1;
+    }
+    if (end > rowCursor) {
+      merges.push(`A${dataStartRow + rowCursor}:A${dataStartRow + end}`);
+    }
+    rowCursor = end + 1;
+  }
+
+  const columns = [
+    { width: 12 },
+    { width: 18 },
+    ...live.map(() => ({ width: Math.max(12, rainColumnLabel.value.length + 2) })),
+    ...forecast.map(() => ({ width: 16 })),
+  ];
+
+  const stamp = dayjs().format("YYYYMMDDHHmm");
+  downloadXlsx({
+    fileName: `气象数据查询_${stamp}.xlsx`,
+    sheets: [
+      {
+        name: "查询结果",
+        columns,
+        rows: [...headerRows, ...dataRows],
+        merges,
+        headerRowCount,
+      },
+    ],
+  });
+  ElMessage.success(`已导出 ${rows.length} 条记录`);
 }
 
 onMounted(() => {

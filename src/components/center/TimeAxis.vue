@@ -83,6 +83,27 @@ const timelinelist = computed(() => props.timeline.map(item => {
     return { time, day, riskClass: getConvectionRiskClass(item.filePath) }
   }
 
+  // 雷电实况：固定最近 24 小时逐整点刻度，没有落点的帧也会显示在轴上
+  if (store.isConvectionLightningLive) {
+    time = date.format('HH:mm')
+    day = date.format('M月D日HH:mm')
+    return { time, day, riskClass: '' }
+  }
+
+  // 雷达实况：约 1 小时内 3 分钟一帧，刻度显示到分钟
+  if (store.isConvectionRadarLive) {
+    time = date.format('HH:mm')
+    day = date.format('M月D日HH:mm')
+    return { time, day, riskClass: '' }
+  }
+
+  // 雷达外推：约 1 小时内逐 6 分钟一帧，刻度显示到分钟
+  if (store.isConvectionRadarForecast) {
+    time = date.format('HH:mm')
+    day = date.format('M月D日HH:mm')
+    return { time, day, riskClass: '' }
+  }
+
   if (duration == 'D' || duration == '24H') {
     time = `${date.format('D日')}`
     day = `${date.format('M月D日HH时')}`
@@ -102,6 +123,7 @@ const getConvectionRiskClass = (filePath: string) => {
   const maxRisk = frame ? Math.max(...Object.values(frame).map((risk) => Number(risk) || 0)) : 0
   if (maxRisk >= 2) return 'risk-high'
   if (maxRisk >= 1) return 'risk-middle'
+  // 无告警时效按低风险展示，避免时间轴上出现没有风险标识的空档
   return 'risk-low'
 }
 const canGoLeft = computed(() => store.timeline.currentIndex > 0)
@@ -180,13 +202,19 @@ let playTimer: ReturnType<typeof window.setTimeout> | null = null
 
 const canPlay = computed(() => {
   if (store.isConvectionRiskView) return timelinelist.value.length > 1
+  // 雷电实况固定 24 个逐整点刻度，直接逐帧回放（没有落点的帧地图留空）
+  if (store.isConvectionLightningLive) return timelinelist.value.length > 1
+  // 雷达实况约 1 小时 21 帧，逐帧回放即可
+  if (store.isConvectionRadarLive) return timelinelist.value.length > 1
+  // 雷达外推逐 6 分钟一帧，同样逐帧回放
+  if (store.isConvectionRadarForecast) return timelinelist.value.length > 1
   const duration = store.currentFactor.eleDuration[store.currentOptionIndex]
   return duration === 'H' && timelinelist.value.length > 1
 })
 
 const getPlayStartIndex = () => {
   const labels = store.timeline.labels
-  if (store.isConvectionRiskView || store.isForecastMode || !labels.length) return 0
+  if (store.isConvectionRiskView || store.isConvectionLightningLive || store.isConvectionRadarLive || store.isConvectionRadarForecast || store.isForecastMode || !labels.length) return 0
 
   const latest = dayjs(labels[labels.length - 1].dateTime)
   const target = latest.subtract(1, 'day').hour(12).minute(0).second(0)
@@ -210,14 +238,28 @@ const startPlay = () => {
   const lastIndex = store.timeline.labels.length - 1
   isPlaying.value = true
 
+  // 等新一帧真正画到地图上再开始计时：每帧可见时长稳定在 1s，也不会出现上一帧还没画完就跳下一帧
+  const waitForPaint = () => new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => resolve())
+    })
+  })
+
   const showFrame = async (index: number) => {
+    const frameStartedAt = performance.now()
     // 等当前时次的数据加载并渲染完，再开始计时切下一帧，避免加载慢时帧被跳过
     await selectTimelineIndex(index, true)
     if (token !== playToken) return
+    // 提前把下一帧的图片拉进缓存，下一拍不必再等下载
+    void store.prefetchTimelineFrame(index >= lastIndex ? startIndex : index + 1)
+    await waitForPaint()
+    if (token !== playToken) return
+    // 按「每拍 1s」对齐：把加载与绘制耗时算进去，节奏稳定不会时快时慢
+    const nextDelay = Math.max(0, PLAY_FRAME_DELAY - (performance.now() - frameStartedAt))
     playTimer = window.setTimeout(() => {
       if (token !== playToken) return
       showFrame(index >= lastIndex ? startIndex : index + 1)
-    }, PLAY_FRAME_DELAY)
+    }, nextDelay)
   }
 
   showFrame(startIndex)
@@ -339,9 +381,7 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
 .axis-control:focus-visible {
   outline: 1px solid rgba(255, 227, 62, 0.85);
   outline-offset: 0.15rem;
-}
-
-.play-control {
+}.play-control {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -402,9 +442,9 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
 }
 
 .axis-item.convection {
-  --risk-color: #52cf93;
-  --risk-glow: rgba(82, 207, 147, 0.62);
-  --risk-bg: rgba(82, 207, 147, 0.08);
+  --risk-color: rgba(126, 196, 255, 0.62);
+  --risk-glow: rgba(94, 176, 255, 0.42);
+  --risk-bg: rgba(94, 176, 255, 0.06);
 }
 
 .axis-item.convection::before {
@@ -421,9 +461,9 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
 }
 
 .axis-item.convection.risk-low {
-  --risk-color: #52cf93;
-  --risk-glow: rgba(82, 207, 147, 0.62);
-  --risk-bg: rgba(82, 207, 147, 0.08);
+  --risk-color: #52d195;
+  --risk-glow: rgba(82, 209, 149, 0.5);
+  --risk-bg: rgba(82, 209, 149, 0.07);
 }
 
 .axis-item.convection.risk-middle {
@@ -531,6 +571,26 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
 .axis-item.active .label {
   color: #fff381;
   text-shadow: 0 0 0.55rem rgba(255, 227, 62, 0.8);
+}
+
+/* 强对流风险栏：当前选中帧不再用黄色，跟随该帧风险色（低风险绿 / 红色风险红） */
+.axis-item.convection.active .diamond {
+  background: var(--risk-color);
+  box-shadow: 0 0 0.9rem var(--risk-glow), 0 0 0.36rem rgba(255, 255, 255, 0.56);
+  animation: none;
+}
+
+.axis-item.convection.active .diamond::before {
+  border-color: var(--risk-glow);
+}
+
+.axis-item.convection.active .diamond::after {
+  border-color: var(--risk-glow);
+}
+
+.axis-item.convection.active .label {
+  color: #fff;
+  text-shadow: 0 0 0.55rem var(--risk-glow);
 }
 
 @keyframes axis-diamond-glow {

@@ -209,13 +209,19 @@ const forecastGroups = computed<ForecastGroup[]>(() => {
       {
         label: "EC_Rad",
         columns: keep([
-          { prop: "radiation_EC_Rad", label: "辐射/㎡）" },
+          { prop: "radiation_EC_Rad", label: "辐射（W/㎡）" },
         ]),
       },
       {
         label: "WSP_Rad",
         columns: keep([
           { prop: "radiation_WSP_Rad", label: "辐射（W/㎡）" },
+        ]),
+      },
+      {
+        label: "AI_Rad",
+        columns: keep([
+          { prop: "radiation_WSP_AI_Rad", label: "辐射（W/㎡）" },
         ]),
       }
     ] as ForecastGroup[]
@@ -274,6 +280,9 @@ const headerMap = computed(() => {
       wind_speed: "风速（m/s）",
       rad: "辐射（W/㎡）",
       radiation: "辐射（W/㎡）",
+      rad_ai: "AI预报-辐射（W/㎡）",
+      MOD_rad: "数值预报-辐射（W/㎡）",
+      AI_rad: "AI预报-辐射（W/㎡）",
     };
   }
   switch (activeSecondary.value) {
@@ -310,6 +319,7 @@ const headerMap = computed(() => {
         apparent_temp_SCMOC: "SCMOC-体感温度（℃）",
         radiation_EC_Rad: "EC_Rad-辐射（W/㎡）",
         radiation_WSP_Rad: "WSP_Rad-辐射（W/㎡）",
+        radiation_WSP_AI_Rad: "AI_Rad-辐射（W/㎡）",
       };
     case "metric":
       return {
@@ -416,6 +426,7 @@ const toFixedFields = new Set<string>([
   "apparent_temp_SCMOC",
   "radiation_EC_Rad",
   "radiation_WSP_Rad",
+  "radiation_WSP_AI_Rad",
   // 评估指标
   "RMSE",
   "R2",
@@ -435,6 +446,9 @@ const toFixedFields = new Set<string>([
   "wind_speed",
   "rad",
   "radiation",
+  "rad_ai",
+  "MOD_rad",
+  "AI_rad",
 ]);
 
 // el-table-v2 cellRenderer 用：按字段名格式化单元格值

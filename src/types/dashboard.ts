@@ -55,6 +55,30 @@ export interface LayerGroup {
   items: Array<{ name: string; checked: boolean }>
 }
 
+export interface WarningSummaryTab {
+  key: string
+  name: string
+  count: number
+}
+
+export interface WarningSummaryRow {
+  name: string
+  count: number
+  /** 实时预警接口返回的图标地址；缺省时用本地兜底图标 */
+  icon?: string
+}
+
+export interface WarningSummary {
+  tabs: WarningSummaryTab[]
+  /** 全部预警下的灾种汇总 */
+  rows: WarningSummaryRow[]
+  /** 按影响程度分组的灾种汇总：点红/橙/黄/蓝 tab 时列表切到该级别下的灾种 */
+  severityRows?: Record<string, WarningSummaryRow[]>
+}
+
+/** 「湖州气象预警」面板的 tab（红色/橙色/黄色/蓝色预警） */
+export type WarningTab = WarningSummaryTab
+
 export interface DashboardMock {
   time: string
   date: string
@@ -66,6 +90,8 @@ export interface DashboardMock {
   queryPlaceholder: string
   weatherFactors: WeatherFactorGroup[]
   forecastText: string
+  /** 短临预报（未来 3 小时），与 forecastText 分栏展示 */
+  shortForecast?: string
   forecastDays: any[]
   toolbar: string[]
   activeToolbar: string
@@ -74,5 +100,9 @@ export interface DashboardMock {
   similarDays: SimilarDay[]
   materialTabs: string[]
   materialFiles: MaterialFile[]
+  /** 右侧「重要气象信息」面板正文 */
+  importantInfoText?: string
+  /** 右侧「湖州气象预警」面板的 tab 与分类计数 */
+  warningSummary?: WarningSummary
   timeline: Array<{ dateTime: string; filePath: string }>
 }

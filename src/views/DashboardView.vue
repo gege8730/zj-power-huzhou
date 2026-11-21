@@ -1,15 +1,23 @@
 <template>
   <div class="screen-root">
     <div class="dashboard">
-      <div class="app-layer" :class="{ 'map-fullscreen': layoutStore.isMapFullscreen }" v-if="initData">
+      <div class="app-layer" :class="{ 'map-fullscreen': layoutStore.isMapFullscreen, 'convection-no-right': store.isConvectionMode }"
+        v-if="initData">
         <TopHeader />
-        <LeftSidebar :factors="store.factors" :forecast-text="initData.forecastText" :days="initData.forecastDays"
-          :convection="store.isConvectionMode" />
+        <LeftSidebar :factors="store.factors" :forecast-text="initData.forecastText" :short-forecast-text="initData.shortForecast"
+          :medium-forecast-text="mediumForecastText" :short-update-time="shortUpdateTime" :medium-update-time="mediumUpdateTime"
+          :days="initData.forecastDays" :convection="store.isConvectionMode" />
         <MapStage :title="initData.mapTitle" :query-placeholder="initData.queryPlaceholder" :toolbar="initData.toolbar"
           :active-toolbar="initData.activeToolbar" :layer-groups="initData.layerGroups" :timeline="initData.timeline" />
-        <RightSidebar :warning="initData.warning" :similar-days="initData.similarDays"
+        <!-- 强对流页面暂时不需要右侧栏，地图横向铺满；v-if 关闭渲染，恢复时去掉 v-if 即可 -->
+        <RightSidebar v-if="!store.isConvectionMode" :warning="initData.warning" :similar-days="initData.similarDays"
           :similar-date="similarDate"
           :material-tabs="initData.materialTabs" :material-files="initData.materialFiles"
+          :days="initData.forecastDays"
+          :important-info-text="initData.importantInfoText"
+          :warning-tabs="initData.warningSummary?.tabs"
+          :warning-rows="initData.warningSummary?.rows"
+          :warning-severity-rows="initData.warningSummary?.severityRows"
           :convection="store.isConvectionMode"
           @preview-material="handlePreviewMaterial" />
         <PdfPreviewDialog
@@ -30,21 +38,27 @@ import MapStage from '../components/center/MapStage.vue'
 import RightSidebar from '../components/right/RightSidebar.vue'
 import PdfPreviewDialog from '../components/common/PdfPreviewDialog.vue'
 import rawMock from '../mock/dashboard.json'
-import { computed, onMounted, ref, watch } from 'vue'
-import { getTimeList, hzSmailDay, getDqByHz, dayForecast, getShortTermWarning, getTyphoonReportList } from '@/api/weather'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { getTimeList, hzSmailDay, getDqByHz, dayForecast, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics } from '@/api/weather'
 import type { DashboardMock, MaterialFile } from '../types/dashboard'
 import { ElMessage } from 'element-plus'
-import { useLayoutStore, useMapStore, useLayerToolbarStore } from '@/store'
+import { useLayoutStore, useMapStore, useLayerToolbarStore, useWarningStore } from '@/store'
 import dayjs from 'dayjs'
 import { useRoute } from 'vue-router'
 
 const store = useMapStore()
 const layoutStore = useLayoutStore()
 const layerToolbarStore = useLayerToolbarStore()
+const warningStore = useWarningStore()
 const route = useRoute()
 
 const initData = ref(rawMock as unknown as DashboardMock)
 const similarDate = ref('相似日')
+/** 短期预报正文（接口 getShortWea 组装），为空时 LeftSidebar 回退解析 forecastText */
+const mediumForecastText = ref('')
+/** 短临/短期两个面板各自接口返回的更新时间 */
+const shortUpdateTime = ref('')
+const mediumUpdateTime = ref('')
 const pdfPreviewVisible = ref(false)
 const previewFile = ref<MaterialFile | null>(null)
 let timelineRequestSerial = 0
@@ -55,6 +69,16 @@ interface TyphoonReportItem {
   reportTime?: string
   fileUrl?: string
 }
+
+/** 预警接口里不属于气象预警信号的灾种名，右侧「湖州气象预警」列表不展示 */
+const EXCLUDED_WARNING_NAMES = ['风险']
+
+/** 灾种名：接口优先给 info.disaName，其次 display_type_name */
+const readWarningName = (item: any) =>
+  String(item?.info?.disaName || item?.display_type_name || '').trim()
+
+const isExcludedWarning = (name: string) =>
+  !!name && EXCLUDED_WARNING_NAMES.some((word) => name.includes(word))
 
 const handlePreviewMaterial = (file: MaterialFile) => {
   if (!file.pdfUrl && !file.filePath) {
@@ -78,13 +102,39 @@ const fetchData = async () => {
   const requestSelection = store.currentSelection
   const lightningLive = store.isConvectionLightningLive
   if (lightningLive) {
-    initData.value.timeline = []
+    // 雷电实况：时间轴固定为最近 24 小时的逐整点刻度，落点由地图控件层按当前时次渲染
+    await store.loadConvectionLightningTimeline()
+    if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+    initData.value.timeline = store.timeline.labels
     initData.value.mapTitle = store.maptitle
-    store.initTimeline([])
-    await layerToolbarStore.setConvectionLightning(true)
     return
   }
   await layerToolbarStore.setConvectionLightning(false)
+  if (store.isConvectionRadarLive) {
+    // 雷达实况：拉最近帧列表建时间轴，当前帧的 PNG 由 store 按 extent 交给地图层贴图
+    await store.loadConvectionRadarTimeline()
+    if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+    initData.value.timeline = store.timeline.labels
+    initData.value.mapTitle = store.maptitle
+    if (!initData.value.timeline.length) ElMessage.warning('雷达实况暂无数据')
+    return
+  }
+  if (store.isConvectionRadarForecast) {
+    // 雷达外推：文件列表建时间轴，当前帧的灰度图由 store 解析成格点后按 dBZ 色阶渲染
+    await store.loadConvectionRadarForecastTimeline()
+    if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+    initData.value.timeline = store.timeline.labels
+    initData.value.mapTitle = store.maptitle
+    if (!initData.value.timeline.length) ElMessage.warning('雷达外推暂无数据')
+    return
+  }
+  if (store.isConvectionGrbProduct) {
+    await store.loadGrbProductTimeline()
+    if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+    initData.value.timeline = store.timeline.labels
+    initData.value.mapTitle = store.maptitle
+    return
+  }
   if (store.isConvectionImageProduct) {
     await store.loadConvectionProductTimeline()
     if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
@@ -93,21 +143,34 @@ const fetchData = async () => {
     return
   }
   if (store.isConvectionRiskView) {
-    // 未接入接口的产品（大风/雷达/雷电/冰雹 等）先给占位提示
+    // 未接入接口的产品（冰雹 等）先给占位提示
     if (store.timelineParams.ele === '') {
       store.setConvectionWarningData(null)
-      ElMessage.warning(store.currentFactor.name === '雷达' ? '暂无数据' : '该产品开发中')
+      ElMessage.warning('该产品开发中')
       initData.value.timeline = []
       initData.value.mapTitle = store.maptitle
       return
     }
-    await fetchWaringData()
+    if (store.isConvectionRiskFactor && store.productMode === 'forecast') {
+      // 0-24h 预报：起报时间 → 时效 → 告警地区，三个接口一次点完
+      await store.loadConvectionAlarmTimeline()
+      if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+      initData.value.timeline = store.timeline.labels
+      initData.value.mapTitle = store.maptitle
+      return
+    }
+    if (store.isConvectionRiskFactor) {
+      // 0-2h 实况：实况时间列表 → 窗口内各实况时间的告警地区，两个接口，每时次一帧
+      await store.loadConvectionLiveAlarmTimeline()
+      if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+      initData.value.timeline = store.timeline.labels
+      initData.value.mapTitle = store.maptitle
+      if (!initData.value.timeline.length) ElMessage.warning('当前时次暂无强对流实况告警')
+      return
+    }
     if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
     initData.value.timeline = store.timeline.labels
     initData.value.mapTitle = store.maptitle
-    if (store.productMode === 'forecast' && !store.timeline.labels.length) {
-      ElMessage.warning('强对流预报数据开发中')
-    }
     return
   }
   // 判断 ele 参数是否为空字符串
@@ -153,7 +216,8 @@ const fetchWaringData = async () => {
     time: warningTime.format('YYYY-MM-DD HH:mm:00'),
     adminCode: '330500'
   }
-  await getShortTermWarning(params).then((response) => {
+  try {
+    const response = await getShortTermWarning(params)
     const warningData = {
       ...(response.DS || {}),
       observeTime: response.DS?.observeTime || warningTime.format('YYYY-MM-DD HH:mm:00'),
@@ -165,7 +229,11 @@ const fetchWaringData = async () => {
       initData.value.mapTitle = store.maptitle
     }
     return warningData
-  })
+  } catch (error) {
+    // 内部消化异常：onActivated 等处是 void 调用，避免未处理的 Promise 拒绝
+    console.warn('预警接口请求失败:', error)
+    return null
+  }
 }
 
 function getLatestTenMinuteTime() {
@@ -246,11 +314,17 @@ function getDurationHours(duration: string) {
 const initAppData = async () => {
   try {
     // 并行请求所有初始化数据
-    const [similarRes, dqRes, forecastRes, typhoonReportRes] = await Promise.allSettled([
+    const [similarRes, dqRes, forecastRes, typhoonReportRes, threeHourRes, shortWeaRes, impWeaRes, warnStatRes, warnNowRes] = await Promise.allSettled([
       hzSmailDay({ type: 'month' }),
       getDqByHz(),
       dayForecast({ lat: '30.894408', lon: '120.086728' }),
       getTyphoonReportList(),
+      getThreeHourWea({ areaCode: '330500' }),
+      getShortWea({ areaCode: '330500' }),
+      getImpWea({ areaCode: '330500' }),
+      getWarningReleaseStatistics({ areaCode: '330500' }),
+      // 与地图上方预警图标同一份数据源（同一 area），保证面板与图标的条数、灾种一致
+      warningStore.loadWarnings(),
       fetchWaringData()
     ])
     console.log('similarRes:', similarRes)
@@ -296,10 +370,137 @@ const initAppData = async () => {
       console.warn('获取15天预报失败:', (forecastRes as PromiseRejectedResult).reason)
     }
     if (typhoonReportRes.status === 'fulfilled' && Array.isArray(typhoonReportRes.value?.DS)) {
-      initData.value.materialTabs = ['台风报告单']
-      initData.value.materialFiles = mapTyphoonReportFiles(typhoonReportRes.value.DS as TyphoonReportItem[])
+      const files = mapTyphoonReportFiles(typhoonReportRes.value.DS as TyphoonReportItem[])
+      // 接口成功但列表为空时保留 mock 兜底，避免右侧「重要材料」整块空白
+      if (files.length) {
+        initData.value.materialTabs = ['台风报告单']
+        initData.value.materialFiles = files
+      } else {
+        console.warn('台风报告单接口返回空列表，保留本地兜底材料')
+      }
     } else {
       console.warn('获取台风报告单失败:', (typhoonReportRes as PromiseRejectedResult).reason)
+    }
+
+    // 短临预报（未来 3 小时）：优先用众创平台签名接口，失败保留 mock 文案
+    if (threeHourRes.status === 'fulfilled' && threeHourRes.value?.DS) {
+      const d = threeHourRes.value.DS as any
+      const lines: string[] = []
+      if (d.weaOld) lines.push(String(d.weaOld))
+      if (d.hourStr) {
+        const temp = [d.low, d.high].filter((v) => v !== null && v !== undefined && v !== '')
+        const tempText = temp.length === 2 ? `，气温：${temp[0]}～${temp[1]}℃` : ''
+        lines.push(`预计${d.hourStr}：${d.wea || ''}${tempText}，${d.windDir || ''}${d.windSpeed || ''}。`)
+      }
+      if (lines.length) initData.value.shortForecast = lines.join('\n')
+      shortUpdateTime.value = String(d.updateTime || '')
+    } else {
+      console.warn('获取短临预报失败:', (threeHourRes as PromiseRejectedResult).reason)
+    }
+
+    // 短期预报：优先用众创平台签名接口，失败回退 getDqByHz 文本
+    if (shortWeaRes.status === 'fulfilled' && shortWeaRes.value?.DS) {
+      const d = shortWeaRes.value.DS as any
+      const lines: string[] = []
+      if (d.wea) lines.push(`${d.wea}，${d.windDir || ''}${d.windSpeed || ''}，`)
+      if (d.rainRate) lines.push(`降水概率：${d.rainRate}，`)
+      if (d.hum) lines.push(`相对湿度：${d.hum}，`)
+      const low = d.low
+      const high = d.high
+      lines.push(
+        `明天最低温度：${low ?? '--'}℃，今天最高温度：${high ?? '--'}℃。`,
+      )
+      if (d.wea2) lines.push(`${d.wea2}。`)
+      mediumForecastText.value = lines.join('\n')
+      mediumUpdateTime.value = String(d.updateTime || '')
+    } else {
+      console.warn('获取短期预报接口失败，回退 getDqByHz 文本:', (shortWeaRes as PromiseRejectedResult).reason)
+    }
+
+    // 重要气象信息：只渲染接口 content 字段；content 为空就显示「当前无预报」
+    if (impWeaRes.status === 'fulfilled' && impWeaRes.value?.DS) {
+      const ds = impWeaRes.value.DS as any
+      const content = String(ds?.content || '').trim()
+      const text = content.replace(/\r?\n/g, ' ')
+      initData.value.importantInfoText = text || '当前无预报'
+      if (!text) {
+        console.warn('重要气象信息接口 content 为空，显示当前无预报')
+      }
+    } else {
+      initData.value.importantInfoText = '当前无预报'
+      console.warn('获取重要气象信息失败:', (impWeaRes as PromiseRejectedResult).reason)
+    }
+
+    // 湖州气象预警：与地图上方预警图标同源（warningNow，按湖州本地及下属区县取），
+    // tab 按影响程度统计，列表按灾种（info.disaName）汇总，红/橙/黄/蓝 tab 下只列该级别的灾种。
+    const liveWarnings = warnNowRes.status === 'fulfilled'
+      ? (((warnNowRes.value as any) || []) as any[]).map((item) => item?.alert || item).filter(Boolean)
+      : []
+    // 预警接口会连带下发非气象灾种的「风险」类条目，面板列表与统计都不需要它，这里统一剔除
+    const panelWarnings = liveWarnings.filter((item) => !isExcludedWarning(readWarningName(item)))
+    if (warnNowRes.status === 'fulfilled') {
+      const severityKey: Record<string, string> = { Red: 'red', Orange: 'orange', Yellow: 'yellow', Blue: 'blue' }
+      const severityCount: Record<string, number> = { red: 0, orange: 0, yellow: 0, blue: 0 }
+      /** 灾种汇总：all 是全量，其余按影响程度分组 */
+      const buckets: Record<string, Record<string, { count: number; icon: string }>> = {
+        all: {},
+        red: {},
+        orange: {},
+        yellow: {},
+        blue: {},
+      }
+      panelWarnings.forEach((item) => {
+        const sev = severityKey[item?.info?.severity || '']
+        if (sev) severityCount[sev] += 1
+        const name = readWarningName(item)
+        if (!name) return
+        const icon = String(item?.icon_url2 || item?.icon_url || '')
+        const targets = sev ? ['all', sev] : ['all']
+        targets.forEach((bucketKey) => {
+          const bucket = buckets[bucketKey]
+          if (!bucket[name]) bucket[name] = { count: 0, icon }
+          bucket[name].count += 1
+          if (!bucket[name].icon && icon) bucket[name].icon = icon
+        })
+      })
+      const toRows = (bucket: Record<string, { count: number; icon: string }>) =>
+        Object.entries(bucket)
+          .map(([name, info]) => ({ name, count: info.count, icon: info.icon || undefined }))
+          .sort((a, b) => b.count - a.count)
+      initData.value.warningSummary = {
+        tabs: [
+          { key: 'all', name: '全部预警', count: panelWarnings.length },
+          { key: 'red', name: '红色预警', count: severityCount.red },
+          { key: 'orange', name: '橙色预警', count: severityCount.orange },
+          { key: 'yellow', name: '黄色预警', count: severityCount.yellow },
+          { key: 'blue', name: '蓝色预警', count: severityCount.blue },
+        ],
+        rows: toRows(buckets.all),
+        severityRows: {
+          red: toRows(buckets.red),
+          orange: toRows(buckets.orange),
+          yellow: toRows(buckets.yellow),
+          blue: toRows(buckets.blue),
+        },
+      }
+    } else if (warnStatRes.status === 'fulfilled' && warnStatRes.value?.DS) {
+      // 接口异常时才回退历史累计发布数兜底（口径不同，仅保证面板不空）
+      console.warn('获取当前预警失败，回退历史发布统计:', (warnNowRes as PromiseRejectedResult).reason)
+      const list = ((warnStatRes.value.DS as any)?.dataList || []) as any[]
+      const city = list.find((item) => String(item?.name || '') === '市级') ?? list[0] ?? {}
+      const num = (field: string) => Number(city?.[field]) || 0
+      initData.value.warningSummary = {
+        tabs: [
+          { key: 'all', name: '全部预警', count: num('dataCount') },
+          { key: 'red', name: '红色预警', count: num('redCountNum') },
+          { key: 'orange', name: '橙色预警', count: num('orangeCountNum') },
+          { key: 'yellow', name: '黄色预警', count: num('yellowCountNum') },
+          { key: 'blue', name: '蓝色预警', count: num('blueCountNum') },
+        ],
+        rows: [],
+      }
+    } else {
+      console.warn('获取预警发布统计失败:', (warnStatRes as PromiseRejectedResult).reason)
     }
   } catch (e) {
     console.error('初始化应用数据失败:', e)
@@ -318,8 +519,17 @@ onMounted(async () => {
   await store.loadCurrentColorConfig()
   await fetchData()
 })
-watch(() => store.scene, async () => {
+
+// 页面被 keep-alive 缓存后重新激活：切换场景时短临告警源会被清空，
+// 这里补拉一次，否则强对流「风险·实况」回来时就是空时间轴
+onActivated(() => {
+  void fetchWaringData()
+})
+watch(() => store.scene, async (next) => {
   initData.value.mapTitle = store.maptitle
+  // 离开强对流时短临告警源会被清空（setScene），回来要先补回来，
+  // 否则「风险·实况」没有兜底数据，时间轴会空
+  if (next === 'convection') await fetchWaringData()
   // 场景切换会清空色标，回到常规场景必须重新拉一次，否则温度色标不回来
   await store.loadCurrentColorConfig()
   await fetchData()

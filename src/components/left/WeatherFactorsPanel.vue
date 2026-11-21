@@ -40,6 +40,7 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
 </script>
 
 <style scoped>
+/* 要素叠加优先级最高：按内容高度完整显示，不参与纵向收缩，保证所有要素行都可见 */
 .weather-factors {
   flex: 0 0 auto;
   min-height: 0;
@@ -53,15 +54,15 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
 
 .factor-list {
   height: auto;
-  min-height: clamp(12rem, 12vh, 12rem);
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-evenly;
+  justify-content: flex-start;
   gap: clamp(0.22rem, 0.52vh, 0.36rem);
 }
 
 .factor-row {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: clamp(1.3rem, 2.45vh, 1.75rem);
   display: grid;
   grid-template-columns: minmax(7rem, 20%) 1fr;

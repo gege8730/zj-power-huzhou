@@ -4,9 +4,17 @@
     <div class="weather-icons">
     </div>
 
-    <WeatherWarningNotice />
-    <MapControlGroup :groups="layerGroups" />
-    <LayerToolbar v-if="!store.isConvectionMode" :items="toolbar" :active="activeToolbar" :query-placeholder="queryPlaceholder" />
+    <!-- 预警信号图标只在首页展示，强对流等场景不显示 -->
+    <WeatherWarningNotice v-if="!store.isConvectionMode" />
+    <!--
+      控制组与「功能选择」进同一条纵向流：面板增删、折叠时后者自动让位，不再用固定 top 百分比互相压盖。
+      .left-stack 与 .map-stage 完全重合，所以 Fragment 里那三条时间条和输电线路图例
+      （仍是 absolute + right/top 定位）的锚点与改造前一致。
+    -->
+    <div class="left-stack">
+      <MapControlGroup :groups="layerGroups" />
+      <LayerToolbar v-if="!store.isConvectionMode" :items="toolbar" :active="activeToolbar" :query-placeholder="queryPlaceholder" />
+    </div>
     <MapCore class="map-canvas" />
     <TemperatureLegend />
     <div v-if="store.isConvectionMode && store.mapRenderData.convectionData" class="convection-risk-legend">
@@ -99,6 +107,28 @@ const props = defineProps<{
   transition: left var(--layout-transition), right var(--layout-transition), width var(--layout-transition), transform var(--layout-transition), opacity var(--layout-transition);
 }
 
+/* 控制组与「功能选择」共用的纵向流：用 inset:0 让容器与 .map-stage 完全重合，Fragment 里
+   right/top 绝对定位的时间条与图例锚点因此和改造前一致；容器自身不接收事件。
+   顶部留白（原 .control-groups 的 top: 4.3%）用 ::before 占位：百分比 padding 会按宽度算，
+   flex-basis 才是按高度算，和原来的 top 百分比同一基准。 */
+.left-stack {
+  --left-stack-gap: clamp(0.5rem, 1.7vh, 1.05rem);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--left-stack-gap);
+  pointer-events: none;
+}
+
+/* 顶部留白占位：原 .control-groups 的 top: 4.3% 是按舞台高度算的，这里去掉与下一个 item 的
+   gap 后作为 flex-basis（列向时按高度解析），让第一块面板落在原来的位置 */
+.left-stack::before {
+  content: '';
+  flex: 0 0 calc(4.3% - var(--left-stack-gap));
+}
+
 .convection-risk-legend {
   position: absolute;
   right: 1.7%;
@@ -142,7 +172,9 @@ const props = defineProps<{
 }
 
 .convection-risk-item.low {
-  background: #52cf93;
+  color: #0d2b1c;
+  background: #52d195;
+  text-shadow: none;
 }
 
 .map-title {

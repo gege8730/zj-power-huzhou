@@ -1,4 +1,37 @@
 import { get, post } from './index'
+import { get as signedGet, post as signedPost } from './request'
+
+/** 众创平台签名接口的水果前缀（短临/短期/重要天气） */
+const SIG_PREFIX = '/SJFW20261020110628'
+
+/** 短临预报（未来 3 小时）：走带签名的公网 zjcloud-gw */
+export function getThreeHourWea(params: { areaCode: string }) {
+    return signedPost(`${SIG_PREFIX}/getThreeHourWea`, params)
+}
+
+/** 短期预报：走带签名的公网 zjcloud-gw */
+export function getShortWea(params: { areaCode: string }) {
+    return signedPost(`${SIG_PREFIX}/getShortWea`, params)
+}
+
+/** 重要气象信息（重要天气文本）：走带签名的公网 zjcloud-gw */
+export function getImpWea(params: { areaCode: string }) {
+    return signedPost(`${SIG_PREFIX}/getImpWea`, params)
+}
+
+/** 预警发布情况统计（省/市/县三级）：GET 请求，走带签名的公网 zjcloud-gw */
+export function getWarningReleaseStatistics(params: { areaCode: string }) {
+    return signedGet('/WARNING_SIGNAL/getWarningReleaseStatistics', params)
+}
+
+/**
+ * 城镇天气数据文件列表（气象信息快报 / 电力中长期预报）。
+ * 注意：接口虽是 POST，但参数必须放在 query 上，放 body 会报 -7002「模块不能为空」；
+ * 签名里的 params 取同一组 query，body 为空串。
+ */
+export function getHzTownFile(params: { module: string; page?: number; rows?: number }) {
+    return signedPost(`${SIG_PREFIX}/getHZtownFile`, undefined, { params })
+}
 /** 获取要素时间轴 */
 export function getTimeList(params: { ncType: string; ele: string; startTime:string; endTime:string;}) {
     return post('/api/listDataByTimeRange', params)
@@ -27,8 +60,8 @@ export function radarList(params: { begintime: string;endtime: string;}) {
 export function getThunderList(params: { litCity: string;}) {
     return get('/api/thunderList', params)
 }
-/**获取当前气象预警 */
-export function getWarn(params: { area: string;}) {
+/**获取当前气象预警（areaCode 为 12 位行政区码，如 330500000000；area 为兼容旧调用的中文区域名） */
+export function getWarn(params: { area?: string; areaCode?: string }) {
     return get('/api/warningNow', params)
 }
 /**获取色标配置 */

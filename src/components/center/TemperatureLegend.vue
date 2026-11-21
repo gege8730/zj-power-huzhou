@@ -5,7 +5,7 @@
     :class="{ 'with-electric-line-legend': layerStore.electricLineLegendVisible }"
   >
     <div class="deterministic-title">风险<br>等级</div>
-    <div class="deterministic-item occur">出现</div>
+    <div class="deterministic-item occur" :style="{ backgroundColor: occurColor }">出现</div>
     <div class="deterministic-item none">不出现</div>
   </div>
   <div
@@ -50,6 +50,16 @@ const legendItems = computed(() => {
 
 const legendUnit = computed(() => store.mapRenderData.colorConfig?.unit || '')
 
+/**
+ * 「出现」色块跟随色标配置里的出现档，避免图例和地图配色不一致。
+ * 色标里 -1 是不出现、0 及以上是出现，取最后一个 stop 的颜色。
+ */
+const occurColor = computed(() => {
+  const stops = store.mapRenderData.colorConfig?.stops || []
+  const occurStop = [...stops].sort((a, b) => a.value - b.value).filter((item) => item.value >= 0).pop()
+  return occurStop?.color || '#f14b57'
+})
+
 const formatValue = (value: number) => Number.isInteger(value) ? String(value) : String(value).replace(/\.0+$/, '')
 </script>
 
@@ -91,9 +101,11 @@ const formatValue = (value: number) => Number.isInteger(value) ? String(value) :
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
 }
 
+/* 保底色，实际颜色由行内 style 跟随色标配置 */
 .deterministic-item.occur {
   background: #f14b57;
 }
+
 
 .deterministic-item.none {
   color: #333;

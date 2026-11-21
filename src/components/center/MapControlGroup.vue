@@ -30,7 +30,7 @@
       <div
         v-show="controlStore.shouldShowItems(group.key)"
         class="check-grid"
-        :class="{ 'area-grid': group.kind === 'radio' }"
+        :class="{ 'area-grid': group.kind === 'radio', 'lightning-grid': group.key === 'lightning' }"
       >
         <template v-if="group.kind === 'radio'">
           <span
@@ -43,12 +43,38 @@
             {{ item.name }}
           </span>
         </template>
+        <template v-else-if="group.key === 'lightning'">
+          <label
+            v-for="item in group.items"
+            :key="`${group.key}-${item.key}`"
+            class="check-item lightning-item"
+            :class="{ disabled: !controlStore.isGroupEnabled(group.key) }"
+            @click="controlStore.toggleItem(item.key)"
+          >
+            <span class="checkbox" :class="{ checked: item.checked }"></span>
+            <span class="lightning-icons" :class="{ 'has-polarity': polarityOf(item.key) !== '' }">
+              <img
+                class="lightning-icon positive"
+                :class="{ active: polarityOf(item.key) === 'positive' }"
+                :src="item.key === 'lightningGround' ? groundPositiveIcon : cloudPositiveIcon"
+                alt="正值"
+              />
+              <img
+                class="lightning-icon negative"
+                :class="{ active: polarityOf(item.key) === 'negative' }"
+                :src="item.key === 'lightningGround' ? groundNegativeIcon : cloudNegativeIcon"
+                alt="负值"
+              />
+            </span>
+            <span class="lightning-name">{{ item.name }}</span>
+          </label>
+        </template>
         <template v-else>
           <label
             v-for="item in group.items"
             :key="`${group.key}-${item.key}`"
             class="check-item"
-            :class="{ disabled: !controlStore.isGroupEnabled(group.key) }"
+            :class="{ disabled: !controlStore.isItemEnabled(item.key) }"
             @click="controlStore.toggleItem(item.key)"
           >
             <span class="checkbox" :class="{ checked: item.checked }"></span>
@@ -63,13 +89,25 @@
 <script setup lang="ts">
 import { onMounted, watch } from 'vue'
 import { useMapControlGroupStore } from '@/store'
+import type { MapControlItemKey } from '@/store/mapControlGroupStore'
 import type { LayerGroup } from '../../types/dashboard'
+import groundPositiveIcon from '@/assets/svg/ground-positive.svg'
+import groundNegativeIcon from '@/assets/svg/ground-negative.svg'
+import cloudPositiveIcon from '@/assets/svg/cloud-positive.svg'
+import cloudNegativeIcon from '@/assets/svg/cloud-negative.svg'
 
 const props = defineProps<{
   groups: LayerGroup[]
 }>()
 
 const controlStore = useMapControlGroupStore()
+
+/** 取某一行的极性高亮状态：地闪/云闪分别对应自己的极性 */
+const polarityOf = (key: MapControlItemKey) => {
+  if (key === 'lightningGround') return controlStore.lightningPolarity.ground
+  if (key === 'lightningCloud') return controlStore.lightningPolarity.cloud
+  return ''
+}
 
 onMounted(() => {
   controlStore.initFromGroups(props.groups)
@@ -81,15 +119,17 @@ watch(() => props.groups, (groups) => {
 </script>
 
 <style scoped>
+/* 定位交给 MapStage 的 .left-stack 纵向流：这里只负责自身宽度与面板间距。
+   position: relative 让 z-index 照旧生效（仍是 .map-stage 里的定位元素，压在地图画布之上）。 */
 .control-groups {
-  position: absolute;
-  left: 0;
-  top: 4.3%;
+  position: relative;
   width: clamp(8.5rem, 10.7vw, 10.2rem);
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: clamp(0.5rem, 1.7vh, 1.05rem);
   z-index: 5;
+  pointer-events: auto;
 }
 
 .control-panel {
@@ -185,6 +225,48 @@ header {
 .check-item.disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* 雷电选择器：一行一项，复选框 + 正负图标 + 名称 */
+.check-grid.lightning-grid {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: clamp(0.5rem, 1.1vh, 0.78rem);
+}
+
+.lightning-item {
+  gap: 0.42rem;
+}
+
+.lightning-icons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  gap: clamp(0.38rem, 0.4vw, 0.52rem);
+  margin-left: 0.08rem;
+}
+
+/* 正负图标默认正常上色；接口给出正/负值时对应那一枚点亮，另一枚压暗 */
+.lightning-icon {
+  width: clamp(0.85rem, 0.88vw, 1.05rem);
+  height: clamp(0.85rem, 0.88vw, 1.05rem);
+  object-fit: contain;
+  transition: opacity 0.18s ease, filter 0.18s ease, transform 0.18s ease;
+}
+
+.lightning-icons.has-polarity .lightning-icon:not(.active) {
+  opacity: 0.35;
+  filter: grayscale(0.75);
+}
+
+.lightning-icon.active {
+  opacity: 1;
+  filter: drop-shadow(0 0 0.28rem rgba(255, 255, 255, 0.85));
+  transform: scale(1.12);
+}
+
+.lightning-name {
+  color: inherit;
 }
 
 .special-layout {

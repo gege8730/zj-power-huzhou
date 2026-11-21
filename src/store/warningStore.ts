@@ -44,6 +44,9 @@ const SEVERITY_WEIGHT: Record<string, number> = {
   Blue: 3,
 }
 
+/** 首页预警（地图图标 + 右侧「湖州气象预警」面板）共用的区域范围：湖州本地及下属区县 */
+export const WARNING_AREA = '湖州,安吉,德清,长兴'
+
 export const useWarningStore = defineStore('warning', () => {
   /** 当前气象预警 */
   const warnings = ref<WarningItem[]>([])
@@ -53,6 +56,9 @@ export const useWarningStore = defineStore('warning', () => {
 
   /** 预警弹窗 */
   const dialogVisible = ref(false)
+
+  /** 「预警图标」开关：控制地图上方预警信号图标的显示/隐藏 */
+  const showNoticeIcons = ref(true)
 
   /** 加载状态 */
   const loading = ref(false)
@@ -77,14 +83,18 @@ export const useWarningStore = defineStore('warning', () => {
     return pages
   })
 
-  async function loadWarnings(area = '湖州,安吉,德清,长兴') {
+  /** 拉取当前生效预警：地图图标与右侧统计面板共用这一份数据 */
+  async function loadWarnings(area = WARNING_AREA) {
     loading.value = true
     try {
+      // 预警信号详情页按湖州本地（杭州/台州等外地预警不进轮播）取，避免显示全省数据
       const res = await getWarn({ area })
       warnings.value = normalizeWarningList((res as any)?.DS ?? res)
+      return warnings.value
     } catch (error) {
       console.error('预警接口请求失败:', error)
       warnings.value = []
+      return warnings.value
     } finally {
       loading.value = false
     }
@@ -105,6 +115,7 @@ export const useWarningStore = defineStore('warning', () => {
     warningPages,
     currentWarning,
     dialogVisible,
+    showNoticeIcons,
     loading,
     loadWarnings,
     openWarning,

@@ -1,71 +1,90 @@
 <template>
   <div class="layer-toolbar">
-    <div
-      v-for="item in items"
-      :key="item"
-      class="tool-wrapper"
-      @mouseenter="handleToolMouseEnter(item)"
-      @mouseleave="handleToolMouseLeave(item)"
-    >
-      <button
-        class="tool-item"
-        :class="{ active: layerStore.isToolbarActive(layerStore.resolveToolbarKey(item)), disabled: isDisabledItem(item) }"
-        type="button"
-        :disabled="isDisabledItem(item)"
-        @click="layerStore.handleToolbarClick(item)"
-      >
-        {{ item }}
-      </button>
+    <div class="layer-fn">
+      <div class="layer-fn-head">
+        <span class="layer-fn-title">功能选择</span>
+        <button
+          class="layer-fn-toggle"
+          type="button"
+          :class="{ collapsed }"
+          :aria-expanded="!collapsed"
+          @click="collapsed = !collapsed"
+        >
+          <svg viewBox="0 0 12 8" width="100%" height="100%" aria-hidden="true">
+            <path d="M1 7 L6 1 L11 7 Z" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
 
-      <div
-        v-if="isElectricLineItem(item) && electricLineMenuVisible"
-        class="electric-line-submenu"
-        @mouseenter="electricLineMenuVisible = true"
-        @click.stop
-      >
-        <button
-          class="electric-line-option tower-option"
-          type="button"
-          :class="{ checked: layerStore.electricLineTowerChecked }"
-          @click.stop="layerStore.toggleElectricLineTower"
+      <div v-show="!collapsed" class="layer-fn-grid">
+        <div
+          v-for="item in items"
+          :key="item"
+          class="tool-wrapper"
+          @mouseenter="handleToolMouseEnter(item)"
+          @mouseleave="handleToolMouseLeave(item)"
         >
-          <span class="line-checkbox" :class="{ checked: layerStore.electricLineTowerChecked }"></span>
-          <span>杆塔</span>
-        </button>
-        <div class="electric-line-option-divider"></div>
-        <button
-          v-for="option in layerStore.electricLineCategoryOptions"
-          :key="option.key"
-          class="electric-line-option"
-          type="button"
-          :class="{ checked: layerStore.isElectricLineCategoryChecked(option.key) }"
-          @click.stop="layerStore.toggleElectricLineCategory(option.key)"
-        >
-          <span class="line-checkbox" :class="{ checked: layerStore.isElectricLineCategoryChecked(option.key) }"></span>
-          <span>{{ option.label }}</span>
-        </button>
+          <button
+            class="tool-item"
+            :class="{ active: layerStore.isToolbarActive(layerStore.resolveToolbarKey(item)), disabled: isDisabledItem(item) }"
+            type="button"
+            :disabled="isDisabledItem(item)"
+            @click="layerStore.handleToolbarClick(item)"
+          >
+            {{ item.replace(/\s/g, '') }}
+          </button>
+
+          <div
+            v-if="isElectricLineItem(item) && electricLineMenuVisible"
+            class="electric-line-submenu"
+            @mouseenter="electricLineMenuVisible = true"
+            @click.stop
+          >
+            <button
+              class="electric-line-option tower-option"
+              type="button"
+              :class="{ checked: layerStore.electricLineTowerChecked }"
+              @click.stop="layerStore.toggleElectricLineTower"
+            >
+              <span class="line-checkbox" :class="{ checked: layerStore.electricLineTowerChecked }"></span>
+              <span>杆塔</span>
+            </button>
+            <div class="electric-line-option-divider"></div>
+            <button
+              v-for="option in layerStore.electricLineCategoryOptions"
+              :key="option.key"
+              class="electric-line-option"
+              type="button"
+              :class="{ checked: layerStore.isElectricLineCategoryChecked(option.key) }"
+              @click.stop="layerStore.toggleElectricLineCategory(option.key)"
+            >
+              <span class="line-checkbox" :class="{ checked: layerStore.isElectricLineCategoryChecked(option.key) }"></span>
+              <span>{{ option.label }}</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
 
   <div v-if="hasRadarTime" class="radar-time-switch radar-time layer-time-row-0">
     <button
-        class="time-arrow"
-        type="button"
-        :disabled="layerStore.radarIndex <= 0"
-        @click="layerStore.prevRadar"
-      >
-        <ArrowLeftBold />
-      </button>
-      <span class="time-label">{{ layerStore.currentRadarLabel }}</span>
-      <button
-        class="time-arrow"
-        type="button"
-        :disabled="layerStore.radarIndex >= layerStore.radarImages.length - 1"
-        @click="layerStore.nextRadar"
-      >
-        <ArrowRightBold />
-      </button>
+      class="time-arrow"
+      type="button"
+      :disabled="layerStore.radarIndex <= 0"
+      @click="layerStore.prevRadar"
+    >
+      <ArrowLeftBold />
+    </button>
+    <span class="time-label">{{ layerStore.currentRadarLabel }}</span>
+    <button
+      class="time-arrow"
+      type="button"
+      :disabled="layerStore.radarIndex >= layerStore.radarImages.length - 1"
+      @click="layerStore.nextRadar"
+    >
+      <ArrowRightBold />
+    </button>
   </div>
 
   <div
@@ -110,6 +129,8 @@ defineProps<{
 
 const layerStore = useLayerToolbarStore()
 const electricLineMenuVisible = ref(false)
+/** 「功能选择」面板收起状态（设计稿右上角三角箭头） */
+const collapsed = ref(false)
 
 const hasRadarTime = computed(() => layerStore.isRadarActive && layerStore.radarImages.length > 0)
 const hasElectricLineTime = computed(() => layerStore.isElectricLineActive && !!layerStore.currentElectricLineLabel)
@@ -139,70 +160,118 @@ const handleToolMouseLeave = (name: string) => {
 </script>
 
 <style scoped>
+/* 与图层控制组同处 MapStage 的 .left-stack 纵向流，不再用固定 top 百分比定位。
+   position: relative 只为让 z-index 继续生效（不脱离 flex 流）。 */
 .layer-toolbar {
-  position: absolute;
-  left: 0;
-  top: 42%;
-  width: clamp(8.5rem, 10.7vw, 10.2rem);
-  display: flex;
-  flex-direction: column;
-  gap: clamp(0.45rem, 1vh, 0.7rem);
+  position: relative;
+  width: clamp(8.8rem, 10.6vw, 11rem);
+  flex: 0 0 auto;
   z-index: 60;
   pointer-events: auto;
 }
 
-.tool-wrapper {
-  position: relative;
-  width: 100%;
-}
-
-.tool-item {
-  height: clamp(2.65rem, 4.6vh, 3.4rem);
-  width: 100%;
-  border: 0;
-  color: #e7f8ff;
-  font-size: clamp(0.9rem, 0.95vw, 1.15rem);
-  font-weight: 500;
-  text-align: left;
-  background: url('../../assets/pick.png');
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  cursor: pointer;
-  position: relative;
-  padding: 0 0 0 30%;
+/* 「功能选择」浮层：与上方图层控制组（.control-panel / neon-border）完全同款 */
+.layer-fn {
   display: flex;
-  align-items: center;
-  font-family: inherit;
+  flex-direction: column;
+  gap: clamp(0.42rem, 0.6vh, 0.62rem);
+  padding: clamp(0.45rem, 0.85vh, 0.55rem) 0.65rem clamp(0.5rem, 0.9vh, 0.65rem);
+  background: rgba(0, 57, 103, .9);
+  border-width: 1px 1px 1px 0;
+  border-style: solid;
+  border-color: #336ec799;
+  border-top-left-radius: .37037037vh;
+  border-top-right-radius: .37037037vh;
+  border-bottom-left-radius: .20833333vw;
+  border-bottom-right-radius: .20833333vw;
+  box-shadow: inset 1px 0 #67a3ff;
+  box-sizing: border-box;
 }
 
-.tool-item:hover {
-  color: #fff9c7;
-}
-
-.tool-item:focus-visible {
-  outline: 1px solid rgba(255, 227, 62, 0.8);
-  outline-offset: -0.2rem;
-}
-
-.query {
-  padding: 0 0.7rem;
+.layer-fn-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: clamp(0.8rem, 0.84vw, 1rem);
+  gap: 0.4rem;
+  padding-left: clamp(0.1rem, 0.16vw, 0.18rem);
+}
+
+.layer-fn-title {
+  color: #f7fbff;
+  font-size: clamp(0.72rem, 0.73vw, 0.9rem);
+  font-weight: 800;
   letter-spacing: 0;
+  white-space: nowrap;
 }
 
-.search-icon {
-  font-size: clamp(1.25rem, 1.25vw, 1.55rem);
-  opacity: 0.9;
+.layer-fn-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: clamp(0.72rem, 0.86vw, 1rem);
+  height: clamp(0.5rem, 0.6vw, 0.7rem);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8fd4ff;
+  cursor: pointer;
+  transition: transform 0.2s ease, color 0.2s ease;
 }
 
-.active {
-  background: url('../../assets/active_pick.png');
-  color: #ffc700;
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
+.layer-fn-toggle:hover {
+  color: #fff;
+}
+
+.layer-fn-toggle.collapsed {
+  transform: rotate(180deg);
+}
+
+.layer-fn-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: clamp(0.24rem, 0.34vw, 0.4rem);
+}
+
+.tool-wrapper {
+  position: relative;
+  display: flex;
+}
+
+.tool-item {
+  min-height: clamp(1.25rem, 2.3vh, 1.6rem);
+  padding: 0 0.2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(29, 141, 233, 0.5);
+  border-radius: 0.12rem;
+  color: #cfeaff;
+  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-weight: 400;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  background: rgba(3, 52, 104, 0.55);
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.tool-item:hover {
+  color: #fff;
+  border-color: rgba(60, 190, 255, 0.85);
+}
+
+.tool-item:focus-visible {
+  outline: 1px solid rgba(126, 228, 255, 0.85);
+  outline-offset: 1px;
+}
+
+.tool-item.active {
+  color: #fff;
+  font-weight: 700;
+  border-color: #7fd0ff;
+  background: linear-gradient(180deg, rgba(58, 164, 255, 0.95), rgba(16, 110, 214, 0.95));
+  box-shadow: 0 0 0.5rem rgba(49, 200, 255, 0.45);
 }
 
 .tool-item.disabled {
@@ -285,6 +354,8 @@ const handleToolMouseLeave = (name: string) => {
 .radar-time-switch {
   position: absolute;
   right: 0;
+  /* 父级 .left-stack 是 pointer-events:none 的整幅定位层，这里必须显式收回事件，否则翻帧按钮点不动 */
+  pointer-events: auto;
   width:clamp(17.4rem, 16vw, 16.2rem);
   min-width: 0;
   height: clamp(1.86rem, 2.65vh, 2.18rem);
@@ -361,6 +432,8 @@ const handleToolMouseLeave = (name: string) => {
   position: absolute;
   right: 1.2%;
   bottom: clamp(3.3rem, 6.9vh, 4.9rem);
+  /* 同 .radar-time-switch：父级 .left-stack 不接收事件 */
+  pointer-events: auto;
   min-width: clamp(8.2rem, 8.4vw, 10.2rem);
   padding: clamp(0.55rem, 0.85vh, 0.76rem) clamp(0.62rem, 0.78vw, 0.9rem);
   background: rgba(0, 57, 103, 0.9);

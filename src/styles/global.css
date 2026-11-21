@@ -111,8 +111,18 @@ input {
   column-gap: 0rem;
 }
 
+/* 强对流页面暂时去掉右侧栏，地图横向铺满（跨到最后一列并吃掉右侧留白） */
+.app-layer.convection-no-right .map-stage {
+  grid-column: 2 / -1;
+  margin-right: calc(-1 * var(--edge-x));
+}
+
 .app-layer .left-sidebar,
 .app-layer .right-sidebar {
+  /* 地图的站点/乡镇文字浮签用 ol Overlay 渲染，z-index 高达 710；
+     左右栏必须显式抬到它之上一层，否则地图标签会盖到面板上（南浔标签曾压在右侧面板上）。 */
+  position: relative;
+  z-index: 800;
   overflow: hidden;
   transition:
     opacity var(--layout-transition),
@@ -350,4 +360,106 @@ input {
   color: #dff8ff !important;
   border-color: #336ec799 !important;
   box-shadow: none !important;
+}
+
+/* ---------- MessageBox 暗色科技风（退出登录确认等） ---------- */
+.el-overlay.is-message-box {
+  background-color: rgba(2, 8, 18, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.el-message-box {
+  --el-messagebox-width: 25rem;
+  width: 25rem;
+  max-width: calc(100vw - 3rem);
+  padding: 1.15rem 1.35rem 1.05rem;
+  border: 1px solid rgba(96, 178, 220, 0.45);
+  border-radius: 0.5rem;
+  background:
+    radial-gradient(120% 140% at 50% -20%, rgba(58, 140, 196, 0.28), transparent 62%),
+    linear-gradient(180deg, rgba(15, 42, 70, 0.99), rgba(8, 24, 42, 0.99));
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(150, 222, 255, 0.16);
+}
+
+.el-message-box__header {
+  padding: 0 0 0.7rem;
+}
+
+.el-message-box__title {
+  color: #d8f3ff;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.el-message-box__headerbtn {
+  top: 1rem;
+  right: 1.1rem;
+}
+
+.el-message-box__headerbtn .el-message-box__close {
+  color: rgba(178, 220, 240, 0.65);
+  font-size: 1rem;
+}
+
+.el-message-box__headerbtn:hover .el-message-box__close {
+  color: #c8f3ff;
+}
+
+.el-message-box__content {
+  padding: 0;
+  color: #c3e8f8;
+  font-size: 0.9rem;
+}
+
+.el-message-box__container {
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.el-message-box__status.el-message-box-icon--warning,
+.el-message-box__status {
+  color: #91ddf1;
+}
+
+.el-message-box__message p {
+  color: #c3e8f8;
+  line-height: 1.7;
+}
+
+.el-message-box__btns {
+  padding: 1.05rem 0 0;
+  gap: 0.6rem;
+}
+
+.el-message-box__btns .el-button {
+  height: 2rem;
+  min-width: 5rem;
+  border-radius: 0.22rem;
+  border-color: rgba(110, 190, 230, 0.5);
+  background: rgba(18, 52, 84, 0.85);
+  color: #cdeeff;
+  font-size: 0.85rem;
+  transition: all 0.2s ease;
+}
+
+.el-message-box__btns .el-button:hover {
+  border-color: rgba(150, 222, 255, 0.95);
+  background: rgba(30, 78, 118, 0.95);
+  color: #ffffff;
+}
+
+.el-message-box__btns .el-button--primary {
+  border-color: rgba(145, 221, 241, 0.8);
+  background: linear-gradient(180deg, rgba(145, 221, 241, 0.95), rgba(84, 176, 212, 0.95));
+  color: #0a1f30;
+  font-weight: 600;
+}
+
+.el-message-box__btns .el-button--primary:hover {
+  border-color: #c8f3ff;
+  background: linear-gradient(180deg, #bdf0ff, #79c9e6);
+  color: #061722;
 }

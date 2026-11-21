@@ -15,11 +15,36 @@ import Stroke from "ol/style/Stroke.js";
 import Overlay from "ol/Overlay.js";
 import { fromLonLat } from "ol/proj.js";
 import { getDataFile, getTimeList } from "@/api/weather";
+import { getThunderEleByTime, getThunderPtimeList } from "@/api/convection";
+import type { ThunderEleItem } from "@/api/convection";
+import Icon from "ol/style/Icon.js";
+import { unByKey } from "ol/Observable.js";
+import groundPositiveUrl from "@/assets/svg/ground-positive.svg";
+import groundNegativeUrl from "@/assets/svg/ground-negative.svg";
+import cloudPositiveUrl from "@/assets/svg/cloud-positive.svg";
+import cloudNegativeUrl from "@/assets/svg/cloud-negative.svg";
+import { getLightningTooltipHtml } from "@/utils/lightningTooltip";
+import {
+  REPRESENTATIVE_STATIONS,
+  REPRESENTATIVE_STATION_IDS,
+  REPRESENTATIVE_STATION_NAMES,
+} from "@/constants/representativeStations";
 import { useMapStore } from "./mapStore";
 import type { LayerGroup as DashboardLayerGroup } from "@/types/dashboard";
 
 /** 控件分组标识 */
-export type MapControlGroupKey = "autoStation" | "fill" | "map" | "region";
+export type MapControlGroupKey =
+  | "autoStation"
+  | "fill"
+  | "map"
+  | "lightning"
+  | "region";
+
+/** 雷电类别：地闪 / 云闪 */
+export type LightningFlashKind = "ground" | "cloud";
+
+/** 雷电极性：正值高亮「+」图标、负值高亮「−」图标，空串表示暂无可高亮的极性 */
+export type LightningPolarity = "" | "positive" | "negative";
 
 /** 控件子项标识 */
 export type MapControlItemKey =
@@ -31,6 +56,8 @@ export type MapControlItemKey =
   | "townBoundary"
   | "townName"
   | "mapClip"
+  | "lightningGround"
+  | "lightningCloud"
   | "regionHuzhou"
   | "regionChangxing"
   | "regionAnji"
@@ -104,13 +131,20 @@ const DEFAULT_CONTROL_GROUPS: MapControlGroupState[] = [
     ],
   },
   {
-    key: "fill",
-    title: "填色",
-    switchable: true,
+    key: "region",
+    title: "地区选择",
+    switchable: false,
     enabled: true,
-    kind: "checkbox",
+    kind: "radio",
     collapsed: false,
-    items: [{ key: "fillValue", name: "数值", checked: true }],
+    items: [
+      { key: "regionHuzhou", name: "湖州", checked: true },
+      { key: "regionChangxing", name: "长兴", checked: false },
+      { key: "regionAnji", name: "安吉", checked: false },
+      { key: "regionWuxing", name: "吴兴", checked: false },
+      { key: "regionNanxun", name: "南浔", checked: false },
+      { key: "regionDeqing", name: "德清", checked: false },
+    ],
   },
   {
     key: "map",
@@ -128,19 +162,24 @@ const DEFAULT_CONTROL_GROUPS: MapControlGroupState[] = [
     ],
   },
   {
-    key: "region",
-    title: "地区选择",
+    key: "fill",
+    title: "填色",
+    switchable: true,
+    enabled: true,
+    kind: "checkbox",
+    collapsed: false,
+    items: [{ key: "fillValue", name: "数值", checked: true }],
+  },
+  {
+    key: "lightning",
+    title: "雷电",
     switchable: false,
     enabled: true,
-    kind: "radio",
+    kind: "checkbox",
     collapsed: false,
     items: [
-      { key: "regionHuzhou", name: "湖州", checked: true },
-      { key: "regionChangxing", name: "长兴", checked: false },
-      { key: "regionAnji", name: "安吉", checked: false },
-      { key: "regionWuxing", name: "吴兴", checked: false },
-      { key: "regionNanxun", name: "南浔", checked: false },
-      { key: "regionDeqing", name: "德清", checked: false },
+      { key: "lightningGround", name: "地闪", checked: false },
+      { key: "lightningCloud", name: "云闪", checked: false },
     ],
   },
 ];
@@ -181,6 +220,46 @@ const COUNTY_BOUNDARY_STYLE = new Style({
 const TOWN_BOUNDARY_STYLE = new Style({
   stroke: new Stroke({ color: "#59c8ff", width: 0.65 }),
 });
+
+/** 雷电查询使用的行政编码：市级编码（末两位 00）会漏掉跨市记录，固定用全省编码 */
+const LIGHTNING_ADMIN_CODE = "330000";
+
+/**
+ * 雷电时次回捞窗口（小时）：接口只返回有雷电记录的时次，
+ * 窗口外的记录（淡季常见）不再参与渲染，地图留空即可。
+ */
+const LIGHTNING_LOOKBACK_HOURS = 24;
+
+/** 时次列表请求条数上限：24 小时内可能是 10 分钟级时次（144 条），留足余量避免被服务端截断 */
+const LIGHTNING_TIME_FETCH_LIMIT = 500;
+
+/** 正 / 负闪在四类图标里的配色，与页面左侧「雷电」选择器保持一致 */
+const LIGHTNING_ICON_URLS: Record<string, string> = {
+  "ground-positive": groundPositiveUrl,
+  "ground-negative": groundNegativeUrl,
+  "cloud-positive": cloudPositiveUrl,
+  "cloud-negative": cloudNegativeUrl,
+};
+
+/** 雷电落点样式缓存：按 类型-极性 复用，避免每次渲染都新建 Style */
+const lightningStyleCache = new Map<string, Style>();
+
+function getLightningPointStyle(kind: string, polarity: string) {
+  // 雷电流强度缺测或为 0 时按正闪显示，保证落点不会因为没有极性而消失
+  const styleKey = `${kind}-${polarity === "negative" ? "negative" : "positive"}`;
+  const cached = lightningStyleCache.get(styleKey);
+  if (cached) return cached;
+
+  const style = new Style({
+    image: new Icon({
+      src: LIGHTNING_ICON_URLS[styleKey],
+      scale: 0.55,
+      anchor: [0.5, 0.5],
+    }),
+  });
+  lightningStyleCache.set(styleKey, style);
+  return style;
+}
 
 export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
   /** 控件状态 */
@@ -239,6 +318,18 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
   let countyNameLayer: ControlTextLayer | null = null;
   let townBoundaryLayer: ControlVectorLayer | null = null;
   let townNameLayer: ControlTextLayer | null = null;
+  let lightningLayer: ControlVectorLayer | null = null;
+  let lightningTooltipOverlay: Overlay | null = null;
+  let lightningPointerMoveKey: any = null;
+
+  /** 雷电落点渲染令牌，避免快速勾选/取消时旧请求覆盖新状态 */
+  let lightningRenderToken = 0;
+
+  /** 最近一次成功的雷电查询时次（yyyyMMddHHmmss），用于标题与空数据提示 */
+  const lightningPtime = ref("");
+
+  /** 雷电落点加载状态 */
+  const lightningLoading = ref(false);
 
   const autoStationDisabled = computed(() => useMapStore().isForecastMode || useMapStore().isConvectionMode);
   const autoStationEnabled = computed(
@@ -262,6 +353,10 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
       gridFillEnabled.value &&
       (getItem("fillValue")?.checked ?? true),
   );
+  /** 强对流风险栏（综合/暴雨/大风）与雷达实况都没有格点数值可标，勾了也不会有变化 */
+  const fillValueUnavailable = computed(
+    () => useMapStore().isConvectionRiskFactor || useMapStore().isConvectionRadarLive,
+  );
   const countyBoundaryVisible = computed(
     () => getItem("countyBoundary")?.checked ?? true,
   );
@@ -271,16 +366,65 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
   const townBoundaryVisible = computed(
     () => getItem("townBoundary")?.checked ?? false,
   );
+
+  // 强对流页面默认打开乡镇界线；离开时只回退「自动打开」的那一次，
+  // 不覆盖用户在首页自己的勾选
+  let townBoundaryAutoEnabled = false;
+  watch(
+    () => useMapStore().isConvectionMode,
+    (isConvection) => {
+      const item = getItem("townBoundary");
+      if (!item) return;
+      if (isConvection) {
+        if (item.checked) return;
+        item.checked = true;
+        townBoundaryAutoEnabled = true;
+        void loadTownResources();
+        return;
+      }
+      if (!townBoundaryAutoEnabled) return;
+      townBoundaryAutoEnabled = false;
+      item.checked = false;
+      refreshTownLayerVisible();
+    },
+    { immediate: true },
+  );
   const townNameVisible = computed(() => getItem("townName")?.checked ?? false);
   const mapClipEnabled = computed(() => getItem("mapClip")?.checked ?? true);
 
-  /** 强对流专题只保留 填色/地图/地区选择；常规场景不展示地区选择 */
+  /** 雷电极性实况：接口返回正值点亮「+」图标、负值点亮「−」图标，空串表示暂无高亮 */
+  const lightningPolarity = ref<Record<LightningFlashKind, LightningPolarity>>({
+    ground: "",
+    cloud: "",
+  });
+
+  /** 地闪 / 云闪 是否勾选，供雷电接口按需取数 */
+  const lightningGroundVisible = computed(
+    () => getItem("lightningGround")?.checked ?? false,
+  );
+  const lightningCloudVisible = computed(
+    () => getItem("lightningCloud")?.checked ?? false,
+  );
+
+  /** 回填雷电极性，驱雷电选择器里「+ / −」图标的高亮 */
+  function setLightningPolarity(
+    kind: LightningFlashKind,
+    polarity: LightningPolarity,
+  ) {
+    if (lightningPolarity.value[kind] === polarity) return;
+    lightningPolarity.value = { ...lightningPolarity.value, [kind]: polarity };
+  }
+
+  /** 地区选择在首页与强对流都展示；雷电仅强对流；自动站仅首页；填色按产品显隐 */
   const visibleGroups = computed(() => {
     const mapStore = useMapStore();
     return groups.value.filter((group) => {
       if (group.key === "autoStation") return !mapStore.isConvectionMode;
-      if (group.key === "region") return mapStore.isConvectionMode;
-      if (group.key === "fill") return !fillControlHidden.value;
+      if (group.key === "region") return true;
+      if (group.key === "lightning") return mapStore.isConvectionMode;
+      // 雷电实况没有格点数据，填色开关无对应图层，直接隐藏
+      if (group.key === "fill")
+        return !fillControlHidden.value && !mapStore.isConvectionLightningLive;
       return true;
     });
   });
@@ -373,6 +517,15 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
       };
     });
 
+    // 强对流页面默认勾选乡镇界线（源 layerGroups 里是未勾选，这里按场景补上）
+    if (useMapStore().isConvectionMode) {
+      const townItem = getItem("townBoundary");
+      if (townItem && !townItem.checked) {
+        townItem.checked = true;
+        townBoundaryAutoEnabled = true;
+      }
+    }
+
     initializedByProps.value = true;
     refreshStationLayerVisible();
     refreshCountyLayerVisible();
@@ -401,6 +554,9 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     }
     if (townBoundaryVisible.value || townNameVisible.value) {
       loadTownResources();
+    }
+    if (isLightningChecked.value) {
+      void renderLightningLayer();
     }
     if (autoStationEnabled.value) {
       loadStationDataByCurrentTime();
@@ -462,7 +618,8 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     const group = getGroupByItemKey(key);
     if (
       !item ||
-      (group && (!isGroupEnabled(group.key) || isGroupDisabled(group.key)))
+      (group && (!isGroupEnabled(group.key) || isGroupDisabled(group.key))) ||
+      isItemDisabled(key)
     )
       return;
 
@@ -490,6 +647,23 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
       } else {
         refreshTownLayerVisible();
       }
+      return;
+    }
+
+    // 雷电：勾选状态变化后按当前时次重建落点（雷电实况页跟随时间轴，其余场景取最新时次）
+    if (key === "lightningGround" || key === "lightningCloud") {
+      if (!item.checked) {
+        setLightningPolarity(
+          key === "lightningGround" ? "ground" : "cloud",
+          "",
+        );
+      }
+      const mapStore = useMapStore();
+      void renderLightningLayer(
+        mapStore.isConvectionLightningLive
+          ? mapStore.timeline.currentLabel.filePath
+          : undefined,
+      );
     }
   }
 
@@ -559,7 +733,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
       const response = await getDataFile({ filePath, region: "330500" });
       const list = Array.isArray(response.DS) ? response.DS : [];
       const stationList = normalizeStationListForCurrentFactor(
-        list.filter(isNationStation),
+        pickStationList(ensureRepresentativeStations(list)),
         mapStore.currentFactorType,
       );
 
@@ -687,7 +861,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
           createTextOverlay(
             coordinate,
             "map-control-station-name",
-            String(station.stationName),
+            getStationDisplayName(station),
             [8, -8],
             "center-left",
           ),
@@ -826,8 +1000,352 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     toggleOpenLayersLayer(townNameLayer, townNameVisible.value);
   }
 
+  // ==================== 雷电（地闪 / 云闪） ====================
+
+  /** 是否勾选了任意一类雷电 */
+  const isLightningChecked = computed(
+    () => lightningGroundVisible.value || lightningCloudVisible.value,
+  );
+
+  /** 落点缓存：时间轴回放时同一时次不重复请求 */
+  const lightningRecordCache = new Map<string, ThunderEleItem[]>();
+
+  /** 进行中的取数：时间轴与地区联动可能同时触发同一时次，共用同一个请求 */
+  const lightningRecordRequesting = new Map<
+    string,
+    Promise<ThunderEleItem[] | null>
+  >();
+
+  /** 已渲染的「时次 + 类别 + 地区」组合，联动触发时避免重复重建图层 */
+  let lightningRenderKey = "";
+
+  /**
+   * 拉取指定时次的落点；未指定时次时退化为「最近 24 小时内最新的有记录时次」。
+   * 时间轴回放会显式传 ptime，避免每帧都额外查一次时次列表。
+   */
+  async function fetchLightningRecords(
+    ptime?: string,
+  ): Promise<ThunderEleItem[] | null> {
+    try {
+      let targetPtime = ptime || "";
+      if (!targetPtime) {
+        // 与时间轴一致：按整点对齐，避免分钟级的 endTime 把当前整点那一帧切掉
+        const end = dayjs().minute(0).second(0).millisecond(0);
+        const endTime = end.format("YYYYMMDDHHmmss");
+        const startTime = end
+          .subtract(LIGHTNING_LOOKBACK_HOURS, "hour")
+          .format("YYYYMMDDHHmmss");
+        const timeResponse = await getThunderPtimeList({
+          startTime,
+          endTime,
+          dataFormat: "json",
+          limitCnt: LIGHTNING_TIME_FETCH_LIMIT,
+        });
+        // 接口按倒序返回且可能有重复：去重后裁到窗口内，取最新的一个时次
+        const ptimes = Array.from(
+          new Set(
+            (Array.isArray(timeResponse.DS) ? timeResponse.DS : [])
+              .map((item) => String(item ?? "").trim())
+              .filter((item) => /^\d{14}$/.test(item)),
+          ),
+        )
+          .filter((item) => item >= startTime && item <= endTime)
+          .sort();
+
+        // 24 小时内没有雷电记录属于正常情况（淡季），地图留空即可
+        if (!ptimes.length) {
+          lightningPtime.value = "";
+          return [];
+        }
+        targetPtime = ptimes[ptimes.length - 1];
+      }
+
+      const cached = lightningRecordCache.get(targetPtime);
+      if (cached) {
+        lightningPtime.value = targetPtime;
+        return cached;
+      }
+
+      const pending = lightningRecordRequesting.get(targetPtime);
+      if (pending) return pending;
+
+      const request = (async () => {
+        try {
+          const recordResponse = await getThunderEleByTime({
+            ptime: targetPtime,
+            adminCode: LIGHTNING_ADMIN_CODE,
+            dataFormat: "json",
+          });
+          const list = Array.isArray(recordResponse.DS) ? recordResponse.DS : [];
+          lightningRecordCache.set(targetPtime, list);
+          lightningPtime.value = targetPtime;
+          return list;
+        } finally {
+          lightningRecordRequesting.delete(targetPtime);
+        }
+      })();
+
+      lightningRecordRequesting.set(targetPtime, request);
+      return await request;
+    } catch (error) {
+      console.error("雷电数据加载失败:", error);
+      lightningPtime.value = "";
+      return null;
+    }
+  }
+
+  /** 按勾选状态把落点转成要素：正负闪由 Lit_Current 符号决定，地闪 / 云闪由 V73001 区分 */
+  function createLightningFeatures(
+    list: ThunderEleItem[],
+    map: OlMap,
+  ): Feature[] {
+    const projection = map.getView().getProjection();
+    const showGround = lightningGroundVisible.value;
+    const showCloud = lightningCloudVisible.value;
+    const features: Feature[] = [];
+
+    list.forEach((item) => {
+      const lon = Number(item?.Lon);
+      const lat = Number(item?.Lat);
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+
+      const isGround = String(item?.V73001 ?? "") === "1";
+      if (isGround ? !showGround : !showCloud) return;
+      // 下钻到区县时只保留落在该区县内的落点，与文字标注口径一致
+      if (!isPointInSelectedRegion(lon, lat)) return;
+
+      const current = Number(item?.Lit_Current);
+      const polarity = Number.isFinite(current) && current < 0 ? "negative" : "positive";
+      const kind = isGround ? "ground" : "cloud";
+
+      features.push(
+        new Feature({
+          geometry: new Point(fromLonLat([lon, lat], projection)),
+          featureType: "lightning",
+          lightningKind: kind,
+          lightningPolarity: polarity,
+          current: item?.Lit_Current ?? "",
+          province: item?.Lit_Prov || "-",
+          city: item?.Lit_City || "-",
+          county: item?.Lit_Cnty || "-",
+          lon: String(item?.Lon ?? ""),
+          lat: String(item?.Lat ?? ""),
+          datetime: item?.Datetime || "",
+        }),
+      );
+    });
+
+    return features;
+  }
+
+  /** 依据最新时次的落点回填「+ / −」图标高亮 */
+  function syncLightningPolarity(features: Feature[]) {
+    (["ground", "cloud"] as LightningFlashKind[]).forEach((kind) => {
+      const matched = features.filter(
+        (feature) => feature.get("lightningKind") === kind,
+      );
+      if (!matched.length) {
+        setLightningPolarity(kind, "");
+        return;
+      }
+      const hasNegative = matched.some(
+        (feature) => feature.get("lightningPolarity") === "negative",
+      );
+      setLightningPolarity(kind, hasNegative ? "negative" : "positive");
+    });
+  }
+
+  function removeLightningLayer() {
+    lightningRenderToken++;
+    unbindLightningTooltip();
+    removeOpenLayersLayer(lightningLayer);
+    lightningLayer = null;
+  }
+
+  /** 按当前勾选状态重建雷电图层；timeAxisPtime 为时间轴当前时次，两类都没勾选时直接移除 */
+  async function renderLightningLayer(timeAxisPtime?: string) {
+    const token = ++lightningRenderToken;
+
+    if (!isLightningChecked.value) {
+      clearLightningLayer();
+      return;
+    }
+
+    // 时间轴、地区、类别三者都没变时不需要重建（雷电时次与列表联动会重复触发）
+    const renderKey = [
+      timeAxisPtime || "",
+      lightningGroundVisible.value ? 1 : 0,
+      lightningCloudVisible.value ? 1 : 0,
+      selectedRegionKey.value,
+    ].join("|");
+    if (renderKey === lightningRenderKey && lightningLayer) return;
+
+    const map = getOpenLayersMap();
+    if (!map) return;
+
+    lightningLoading.value = true;
+    const list = await fetchLightningRecords(timeAxisPtime);
+    if (token !== lightningRenderToken) return;
+    lightningLoading.value = false;
+
+    // 取数失败交给接口层提示，这里只保证不残留上一帧的落点
+    if (list === null) {
+      lightningRenderKey = "";
+      removeOpenLayersLayer(lightningLayer);
+      lightningLayer = null;
+      return;
+    }
+
+    const features = createLightningFeatures(list, map);
+    removeOpenLayersLayer(lightningLayer);
+    lightningLayer = null;
+    lightningTooltipOverlay?.setPosition(undefined);
+    lightningRenderKey = renderKey;
+
+    // 该时次没有落点属于正常情况（雷电只覆盖部分时次），不弹提示
+    if (!features.length) {
+      syncLightningPolarity([]);
+      return;
+    }
+
+    syncLightningPolarity(features);
+    lightningLayer = createVectorLayer(
+      features,
+      (feature: Feature) =>
+        getLightningPointStyle(
+          String(feature.get("lightningKind")),
+          String(feature.get("lightningPolarity")),
+        ),
+      585,
+    );
+    toggleOpenLayersLayer(lightningLayer, true);
+    toggleOpenLayersOverlayVisible(map);
+    bindLightningTooltip(map);
+  }
+
+  /** 清空雷电图层、悬浮框与「+ / −」高亮 */
+  function clearLightningLayer() {
+    removeLightningLayer();
+    lightningRenderKey = "";
+    setLightningPolarity("ground", "");
+    setLightningPolarity("cloud", "");
+  }
+
+  /** 雷电实况页统一勾选地闪 / 云闪；关闭时清空落点，避免残留到其他产品上 */
+  function setLightningItemsChecked(ground: boolean, cloud: boolean) {
+    const groundItem = getItem("lightningGround");
+    const cloudItem = getItem("lightningCloud");
+    if (groundItem) groundItem.checked = ground;
+    if (cloudItem) cloudItem.checked = cloud;
+    if (!ground && !cloud) clearLightningLayer();
+  }
+
+  /** 退出强对流专题后雷电选择器不再展示，同步移除落点与悬浮框 */
+  watch(
+    () => useMapStore().isConvectionMode,
+    (isConvection) => {
+      if (isConvection) return;
+      clearLightningLayer();
+    },
+  );
+
+  /** 雷电悬浮信息框：复用地图 Overlay，鼠标移开即隐藏 */
+  function toggleOpenLayersOverlayVisible(map: OlMap) {
+    if (lightningTooltipOverlay && lightningTooltipOverlay.getMap() !== map) {
+      map.addOverlay(lightningTooltipOverlay);
+    }
+  }
+
+  function bindLightningTooltip(map: OlMap) {
+    unbindLightningTooltip();
+    const element = document.createElement("div");
+    element.className = "map-control-lightning-tooltip";
+    element.style.cssText = [
+      "display:none",
+      "min-width:11rem",
+      "padding:0.5rem 0.65rem",
+      "border:1px solid rgba(255, 227, 62, 0.72)",
+      "background:rgba(0, 40, 86, 0.92)",
+      "box-shadow:0 0 0.85rem rgba(12, 120, 212, 0.36)",
+      "color:#e9fbff",
+      "font-size:0.72rem",
+      "line-height:1.6",
+      "white-space:nowrap",
+      "pointer-events:none",
+      "z-index:760",
+    ].join(";");
+
+    lightningTooltipOverlay = new Overlay({
+      element,
+      offset: [12, -12],
+      positioning: "bottom-left",
+      stopEvent: false,
+    });
+    map.addOverlay(lightningTooltipOverlay);
+
+    lightningPointerMoveKey = map.on("pointermove", (event: any) => {
+      if (!lightningLayer || !lightningTooltipOverlay) return;
+      const feature = map.forEachFeatureAtPixel(
+        event.pixel,
+        (candidate: any) => candidate,
+        {
+          hitTolerance: 8,
+          layerFilter: (layer: any) => layer === lightningLayer,
+        },
+      ) as any;
+
+      const overlayElement = lightningTooltipOverlay.getElement() as
+        | HTMLElement
+        | undefined;
+      if (!feature || feature.get("featureType") !== "lightning" || !overlayElement) {
+        hideLightningTooltip();
+        return;
+      }
+
+      overlayElement.innerHTML = getLightningTooltipHtml(feature);
+      overlayElement.style.display = "block";
+      lightningTooltipOverlay.setPosition(event.coordinate);
+      map.getTargetElement().style.cursor = "pointer";
+    });
+  }
+
+  function unbindLightningTooltip() {
+    const map = getOpenLayersMap();
+    if (lightningPointerMoveKey) {
+      unByKey(lightningPointerMoveKey);
+      lightningPointerMoveKey = null;
+    }
+    if (lightningTooltipOverlay && map) map.removeOverlay(lightningTooltipOverlay);
+    lightningTooltipOverlay = null;
+    if (map) map.getTargetElement().style.cursor = "";
+  }
+
+  function hideLightningTooltip() {
+    const map = getOpenLayersMap();
+    const element = lightningTooltipOverlay?.getElement() as
+      | HTMLElement
+      | undefined;
+    if (element) element.style.display = "none";
+    if (lightningTooltipOverlay) lightningTooltipOverlay.setPosition(undefined);
+    if (map) map.getTargetElement().style.cursor = "";
+  }
+
   function isGroupDisabled(key: MapControlGroupKey) {
+    // 风险栏（综合/暴雨/大风）与雷达实况没有格点填色，整组折叠并禁用
+    if (key === "fill") return fillValueUnavailable.value;
     return key === "autoStation" && autoStationDisabled.value;
+  }
+
+  /** 单项置灰：目前只有「填色-数值」在无格点数值的产品下不可用 */
+  function isItemDisabled(key: MapControlItemKey) {
+    if (key === "fillValue") return fillValueUnavailable.value;
+    return false;
+  }
+
+  function isItemEnabled(key: MapControlItemKey) {
+    const group = getGroupByItemKey(key);
+    if (group && !isGroupEnabled(group.key)) return false;
+    return !isItemDisabled(key);
   }
 
   function isGroupEnabled(key: MapControlGroupKey) {
@@ -847,6 +1365,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     removeStationLayers();
     removeCountyLayers();
     removeTownLayers();
+    removeLightningLayer();
   }
 
   function removeStationLayers() {
@@ -973,6 +1492,14 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     townBoundaryVisible,
     townNameVisible,
     mapClipEnabled,
+    lightningGroundVisible,
+    lightningCloudVisible,
+    lightningPolarity,
+    lightningLoading,
+    setLightningPolarity,
+    setLightningItemsChecked,
+    renderLightningLayer,
+    clearLightningLayer,
     initFromGroups,
     setMap,
     toggleGroup,
@@ -983,6 +1510,8 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
     resetRegion,
     isGroupDisabled,
     isGroupEnabled,
+    isItemDisabled,
+    isItemEnabled,
     shouldShowItems,
     loadStationTimeline,
     loadStationDataByCurrentTime,
@@ -1073,6 +1602,60 @@ function isNationStation(station: AutoStationItem) {
   return String(station?.stationId ?? "").startsWith("58");
 }
 
+/**
+ * 国家站之外，五个代表站里的湖州（K5454）与南浔（K5004）不是国家站，
+ * 但首页必须看到它们，所以按编号单独放行。
+ */
+function isRepresentativeStation(station: AutoStationItem) {
+  return REPRESENTATIVE_STATION_IDS.has(String(station?.stationId ?? ""));
+}
+
+/**
+ * 按站号与坐标双重去重：国家站 58450「湖州」和代表站 K5454「湖州城市」几乎在同一位置，
+ * 两条都画会出现两个「湖州」标签。代表站优先，坐标距离 0.005° 内的非代表站一律丢弃。
+ */
+/**
+ * 代表站必须始终可见：后端某些时次的实况文件会缺站（实测 19 时文件只有 301 条、没有南浔 K5004），
+ * 缺哪个就用 constants 里核实好的经纬度补一条占位，数值展示为「--」。
+ */
+function ensureRepresentativeStations(list: AutoStationItem[]) {
+  const existed = new Set(list.map((station) => String(station?.stationId ?? "")));
+  const filled: AutoStationItem[] = [...list];
+  REPRESENTATIVE_STATIONS.forEach((station) => {
+    if (existed.has(station.stationId)) return;
+    filled.push({
+      stationId: station.stationId,
+      stationName: station.name,
+      longitude: station.lon,
+      latitude: station.lat,
+    });
+  });
+  return filled;
+}
+
+function pickStationList(list: AutoStationItem[]) {
+  const reps = list.filter(isRepresentativeStation);
+  const kept: AutoStationItem[] = [...reps];
+  list.forEach((station) => {
+    if (isRepresentativeStation(station)) return;
+    if (!isNationStation(station)) return;
+    const lat = Number(station.latitude);
+    const lon = Number(station.longitude);
+    const duplicated = reps.some((rep) => (
+      Math.abs(Number(rep.latitude) - lat) < 0.005 && Math.abs(Number(rep.longitude) - lon) < 0.005
+    ));
+    if (duplicated) return;
+    kept.push(station);
+  });
+  return kept;
+}
+
+/** 代表站用短名（湖州/长兴/安吉/德清/南浔），其余站仍用后端站名 */
+function getStationDisplayName(station: AutoStationItem) {
+  const alias = REPRESENTATIVE_STATION_NAMES[String(station?.stationId ?? "")];
+  return alias ?? String(station?.stationName ?? "");
+}
+
 function getStationLatLng(station: AutoStationItem): [number, number] | null {
   const lat = Number(station.latitude);
   const lng = Number(station.longitude);
@@ -1086,12 +1669,33 @@ function formatStationValue(station: AutoStationItem) {
   return String(raw);
 }
 
+/** 气温 / 降雨 / 风的站点数值统一保留一位小数 */
+const ONE_DECIMAL_FACTOR_TYPES = new Set(["temperature", "precipitation", "wind"]);
+
 function normalizeStationListForCurrentFactor(
   list: AutoStationItem[],
   factorType: string,
 ) {
-  if (factorType !== "visibility") return list;
-  return list.map(normalizeVisibilityStationValue);
+  if (factorType === "visibility") return list.map(normalizeVisibilityStationValue);
+  if (ONE_DECIMAL_FACTOR_TYPES.has(factorType)) {
+    return list.map((station) => normalizeStationValueDigits(station, 1));
+  }
+  return list;
+}
+
+function normalizeStationValueDigits(station: AutoStationItem, digits: number) {
+  const raw = station.srcValue ?? station.value;
+  if (raw === undefined || raw === null || raw === "") return station;
+  const numericValue = Number(raw);
+  // 非数值（如后端直接给的 "--"）保持原样，避免显示成 NaN
+  if (!Number.isFinite(numericValue)) return station;
+
+  const text = numericValue.toFixed(digits);
+  return {
+    ...station,
+    value: text,
+    srcValue: text,
+  };
 }
 
 function normalizeVisibilityStationValue(station: AutoStationItem) {

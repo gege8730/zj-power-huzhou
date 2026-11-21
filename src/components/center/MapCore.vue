@@ -5,7 +5,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { fromLonLat, transform, transformExtent } from 'ol/proj';
 import { getRenderPixel } from 'ol/render.js';
 import { apply as applyTransform } from 'ol/transform.js';
@@ -13,6 +13,8 @@ import Feature from 'ol/Feature.js';
 import GeoJSON from 'ol/format/GeoJSON.js';
 import VectorLayer from 'ol/layer/Vector.js';
 import VectorSource from 'ol/source/Vector.js';
+import ImageLayer from 'ol/layer/Image.js';
+import ImageStatic from 'ol/source/ImageStatic.js';
 import Fill from 'ol/style/Fill.js';
 import Stroke from 'ol/style/Stroke.js';
 import Style from 'ol/style/Style.js';
@@ -38,14 +40,24 @@ const mapContainer = ref<HTMLElement | null>(null);
 let zjqxMap: InstanceType<typeof ZJQXMap> | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
-const INITIAL_MAP_CENTER: [number, number] = [30.7541, 119.786];
-const NORMAL_MAP_ZOOM = 9.3;
+/**
+ * 地图初始中心略微东移：地图画布是全屏铺满（比中间可视列宽得多），
+ * 右侧「南浔」站（120.42E）在原中心下会落到右侧面板底下看不见，
+ * 东移约 0.17° 后五个代表站才全部落在可视区域里。
+ */
+const INITIAL_MAP_CENTER: [number, number] = [30.7541, 119.96];
+const NORMAL_MAP_ZOOM = 9.9;
 const FULLSCREEN_MAP_ZOOM = 10;
 const MAP_ZOOM_ANIMATION_DURATION = 260;
 const LAYOUT_TRANSITION_DURATION = 460;
 const TOWN_BOUNDARY_URL = `${import.meta.env.VITE_APP_BASE_URL}/sample/town_bounder.geojson`;
 const geoJsonFormat = new GeoJSON();
-const CONVECTION_RISK_COLORS = ['#52cf93', '#ffda5a', '#f14b57'] as const;
+/** 强对流风险配色：接口 level 2 = 红色、1 = 黄色，0（无告警）= 低风险绿色 */
+const CONVECTION_RISK_COLORS: Record<number, string> = {
+    2: '#f14b57',
+    1: '#ffda5a',
+    0: '#52d195',
+};
 const VISIBILITY_RENDER_SCALE = 1000;
 const COLOR_SCALE_UNDERFLOW_VALUE = -999999;
 /** 地区下钻：遮罩、视角动画相关参数 */
@@ -61,18 +73,27 @@ const REGION_MASK_MARGIN = 15;
 
 type ConvectionVectorLayer = VectorLayer<VectorSource<Feature>>;
 
-const convectionTownStyleCache = new Map<number, Style>();
+const convectionTownStyleCache = new Map<string, Style>();
 
 const getConvectionTownStyle = (feature: any) => {
     const riskLevel = Math.max(0, Math.min(2, Number(feature.get('riskLevel')) || 0));
-    const cached = convectionTownStyleCache.get(riskLevel);
+    // 风险乡镇面层的白色描边跟随「乡镇界」勾选：勾选时保留乡镇分隔线，取消时只留填色连成片
+    const showTownBoundary = mapControlStore.townBoundaryVisible;
+    const cacheKey = `${riskLevel}_${showTownBoundary ? 1 : 0}`;
+    const cached = convectionTownStyleCache.get(cacheKey as any);
     if (cached) return cached;
 
-    const style = new Style({
-        fill: new Fill({ color: CONVECTION_RISK_COLORS[riskLevel] }),
-        stroke: new Stroke({ color: 'rgba(255, 255, 255, 0.92)', width: 1 }),
-    });
-    convectionTownStyleCache.set(riskLevel, style);
+    const color = CONVECTION_RISK_COLORS[riskLevel];
+    // 0 级用低风险绿色实心填充，其余档位按告警等级上色
+    const style = color
+        ? new Style({
+            fill: new Fill({ color }),
+            stroke: showTownBoundary
+                ? new Stroke({ color: 'rgba(255, 255, 255, 0.92)', width: 1 })
+                : undefined,
+        })
+        : new Style({ fill: new Fill({ color: 'rgba(0, 0, 0, 0)' }) });
+    convectionTownStyleCache.set(cacheKey as any, style);
     return style;
 };
 
@@ -384,6 +405,18 @@ onMounted(async () => {
                     color: '#000',
                     fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
                     fontWeight: 500,
+                    // 格点标注是切要素时最贵的一步（每帧重绘上千个文字 + 描边），实测顶出 300~450ms 长任务。
+                    // 组件库的 zoomPresets 会覆盖这里的 minSpacingPx（zoom 9~10 默认只有 58px），
+                    // 所以必须同时给出覆盖全部缩放级的 zoomPresets，间距才能真的拉大到 110px。
+                    minSpacingPx: 110,
+                    zoomPresets: [
+                        {
+                            minSpacingPx: 110,
+                            fontSize: 12,
+                            minVisibleLabelCols: 7,
+                            minVisibleLabelRows: 5,
+                        },
+                    ],
                 },
             }
         };
@@ -484,7 +517,11 @@ onMounted(async () => {
         const shouldUseVisibilityValueLayer = () => shouldScaleVisibilityForFill()
 
         const getMainGridControlOptions = () => getGridControlOptions({
-            labelsEnabled: shouldUseVisibilityValueLayer() || store.isConvectionCategoricalProduct
+            // 分类产品与套用实况色标的要素预报（值恒为 63 / 61 / -1）都不显示格点标注
+            // 雷达外推保留标注：无回波格点在 store 里已置为缺测，不会再铺满 0
+            labelsEnabled: shouldUseVisibilityValueLayer()
+                || store.isConvectionCategoricalProduct
+                || store.isConvectionGradedProduct
                 ? false
                 : undefined,
         })
@@ -524,6 +561,25 @@ onMounted(async () => {
                 layer = null;
             }
             removeVisibilityValueLayer();
+        }
+
+        // 切要素的中间态（新数据还没到）不要销毁图层：重建一次要重新编译 WebGL 着色器、
+        // 重新分配纹理，实测单帧顶出 300ms 以上长任务。这里只把图层藏起来，数据到了直接复用。
+        const hideGridLayer = () => {
+            if (layer) {
+                try {
+                    layer.setOpacity(0)
+                } catch {
+                    removeGridLayer()
+                }
+            }
+            if (visibilityValueLayer) {
+                try {
+                    visibilityValueLayer.setOpacity(0)
+                } catch {
+                    removeVisibilityValueLayer()
+                }
+            }
         }
 
         const removeConvectionLayers = () => {
@@ -602,11 +658,11 @@ onMounted(async () => {
             if (!map || !store.isConvectionRiskView || !store.mapRenderData.convectionData || !frame) {
                 removeConvectionLayers();
                 // 强对流无数据时也要把常规填充层撤掉，避免残留上一场景的热力图
-                if (store.isConvectionRiskView) removeGridLayer();
+                if (store.isConvectionRiskView) hideGridLayer();
                 return;
             }
 
-            removeGridLayer();
+            hideGridLayer();
 
             if (!convectionTownLayer) {
                 const polygonBoundary = convertBoundaryLinesToPolygons(townBoundary);
@@ -776,7 +832,7 @@ onMounted(async () => {
             if (!targetLayer) return;
 
             const gridLayer = targetLayer as any;
-            const clipGeometry = store.isConvectionImageProduct
+            const clipGeometry = store.isConvectionImageProduct || store.isConvectionGrbProduct || store.isConvectionRadarForecast
                 ? (mapControlStore.selectedRegionBoundary || adminBoundary)
                 : adminBoundary;
             try {
@@ -834,7 +890,7 @@ onMounted(async () => {
                 palette: colorResources.palette,
                 colorize: colorResources.colorize,
                 clip: mapControlStore.mapClipEnabled
-                    ? { geometry: store.isConvectionImageProduct ? (mapControlStore.selectedRegionBoundary || adminBoundary) : adminBoundary }
+                    ? { geometry: store.isConvectionImageProduct || store.isConvectionGrbProduct ? (mapControlStore.selectedRegionBoundary || adminBoundary) : adminBoundary }
                     : undefined,
                 ...controlOptions,
                 popup: false,
@@ -853,7 +909,12 @@ onMounted(async () => {
             // 这里直接返回，避免切换瞬间把热力填充层清空导致“地图闪一下”
             if (store.isConvectionRiskView) return
             if (store.isConvectionImageProduct && !store.mapRenderData.gridData) {
-                removeGridLayer();
+                hideGridLayer();
+                removeConvectionLayers();
+                return
+            }
+            if (store.isConvectionGrbProduct && !store.mapRenderData.gridData) {
+                hideGridLayer();
                 removeConvectionLayers();
                 return
             }
@@ -862,13 +923,14 @@ onMounted(async () => {
             const gridData = store.mapRenderData.gridData
             const colorResources = getColorScaleResources()
             if (!gridData || !zjqxMap || !colorResources) {
-                removeGridLayer();
+                hideGridLayer();
                 return;
             }
 
             const renderGridData = getRenderGridData(gridData)
 
             if (layer) {
+                layer.setOpacity(1)
                 layer.update({
                     data: renderGridData,
                     normalize: { rowOrder: getGridRowOrder() },
@@ -882,7 +944,7 @@ onMounted(async () => {
                     palette: colorResources.palette,
                     colorize: colorResources.colorize,
                     clip: mapControlStore.mapClipEnabled
-                        ? { geometry: store.isConvectionImageProduct ? (mapControlStore.selectedRegionBoundary || adminBoundary) : adminBoundary }
+                        ? { geometry: store.isConvectionImageProduct || store.isConvectionGrbProduct || store.isConvectionRadarForecast ? (mapControlStore.selectedRegionBoundary || adminBoundary) : adminBoundary }
                         : undefined,
                     ...getMainGridControlOptions(),
                     popup: false,
@@ -908,6 +970,14 @@ onMounted(async () => {
             updateGridLayer();
         }, { immediate: true, deep: true });
 
+        /** 雷电实况：地闪 + 云闪默认全开，落点跟随时间轴当前时次 */
+        const renderLightningForLive = () => {
+            if (!store.isConvectionLightningLive) return;
+            const ptime = store.timeline.currentLabel?.filePath || '';
+            if (!/^\d{14}$/.test(ptime)) return;
+            void mapControlStore.renderLightningLayer(ptime);
+        };
+
         watch(() => [
             store.isConvectionRiskView,
             store.mapRenderData.convectionData,
@@ -926,6 +996,12 @@ onMounted(async () => {
             convectionTownLayer?.changed();
         }, { immediate: true });
 
+        // 乡镇界开关变化时，风险面层要跟着去掉/恢复乡镇白色描边
+        watch(() => mapControlStore.townBoundaryVisible, () => {
+            convectionTownStyleCache.clear();
+            convectionTownLayer?.changed();
+        });
+
         watch(() => [
             mapControlStore.selectedRegionKey,
             mapControlStore.selectedRegionBoundary,
@@ -933,6 +1009,7 @@ onMounted(async () => {
             applyRegionDrilldown(true);
             // 强对流产品的格点按选中地区裁剪，地区变化时需要同步刷新裁剪范围
             applyGridClip();
+            renderLightningForLive();
         }, { immediate: true });
 
         watch(() => [
@@ -947,6 +1024,69 @@ onMounted(async () => {
                 mapControlStore.loadStationDataByCurrentTime();
             }
         }, { immediate: true });
+
+        watch(() => store.isConvectionLightningLive, (live, wasLive) => {
+            if (live) {
+                // 时次就绪后由下面的时间轴 watch 触发渲染
+                mapControlStore.setLightningItemsChecked(true, true);
+                renderLightningForLive();
+                return;
+            }
+            if (wasLive) {
+                mapControlStore.setLightningItemsChecked(false, false);
+                mapControlStore.clearLightningLayer();
+            }
+        }, { immediate: true });
+
+        watch(() => store.timeline.currentLabel?.filePath, () => {
+            renderLightningForLive();
+        });
+
+        /**
+         * 雷达实况：把 store 备好的 PNG 按固定经纬度范围贴到地图上。
+         * 服务端返回的是 4000×4000 带透明通道的整幅图，直接 ImageStatic 叠上去即可，
+         * 无需抠背景；范围与首页雷达一致（west, south, east, north）。
+         */
+        const RADAR_IMAGE_EXTENT_4326: [number, number, number, number] = [115.8459, 26.3196, 124.829, 34.07389];
+        let radarImageLayer: ImageLayer<ImageStatic> | null = null;
+
+        const removeRadarImageLayer = () => {
+            if (!radarImageLayer) return;
+            const map = getOpenLayersMap();
+            if (map) map.removeLayer(radarImageLayer);
+            radarImageLayer = null;
+        };
+
+        const renderRadarImageLayer = () => {
+            const map = getOpenLayersMap();
+            const url = store.mapRenderData.radarImageUrl;
+            if (!map || !store.isConvectionRadarLive || !url) {
+                removeRadarImageLayer();
+                return;
+            }
+            const imageExtent = transformExtent(
+                RADAR_IMAGE_EXTENT_4326,
+                'EPSG:4326',
+                map.getView().getProjection(),
+            );
+            // 换帧时只替换数据源、复用同一个图层：remove + add 会让整幅图消失一帧（播放时闪屏）
+            if (radarImageLayer) {
+                if (radarImageLayer.getSource()?.getUrl?.() === url) return;
+                radarImageLayer.setSource(new ImageStatic({ url, imageExtent }));
+                return;
+            }
+            radarImageLayer = new ImageLayer({
+                source: new ImageStatic({ url, imageExtent }),
+                opacity: 0.8,
+                zIndex: 430,
+            });
+            map.addLayer(radarImageLayer);
+        };
+
+        watch(() => [store.isConvectionRadarLive, store.mapRenderData.radarImageUrl], () => {
+            renderRadarImageLayer();
+        }, { immediate: true });
+
     } catch (error) {
         console.error('Failed to initialize map:', error);
     }
@@ -964,6 +1104,15 @@ watch(() => store.isConvectionMode, (isConvection) => {
     if (isConvection) layerToolbarStore.clearActiveLayer()
     else mapControlStore.resetRegion()
 })
+
+// 页面被 keep-alive 缓存后重新激活：DOM 重新插入文档，容器尺寸需要重新计算，
+// 否则地图会停留在旧尺寸上出现空白或错位。
+onActivated(() => {
+    void nextTick(() => {
+        updateMapSize();
+        window.requestAnimationFrame(() => updateMapSize());
+    });
+});
 
 // 组件卸载时清理地图实例，防止内存泄漏
 onUnmounted(() => {

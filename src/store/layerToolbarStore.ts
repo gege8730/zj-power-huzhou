@@ -19,6 +19,7 @@ import Text from 'ol/style/Text.js'
 import { ElMessage } from 'element-plus'
 import { unByKey } from 'ol/Observable.js'
 import { getElectricLine, getThunderList, radarList } from '@/api/weather'
+import { getLightningTooltipHtml } from '@/utils/lightningTooltip'
 import towerIconUrl from '@/assets/gt2.png'
 
 /** 图层工具栏类型 */
@@ -328,7 +329,7 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
     if (!key) return
 
     if (key === 'typhoon') {
-      window.open('https://smart.zj121.com/typhoonweb/', '_blank', 'noopener,noreferrer')
+      window.open('https://szpt.zj121.com/sph-main/typhoon/?regionCode=330500', '_blank', 'noopener,noreferrer')
       return
     }
 
@@ -921,32 +922,6 @@ function createLightningTooltipElement() {
     'z-index:760',
   ].join(';')
   return element
-}
-
-function getLightningTooltipHtml(feature: any) {
-  const rows = [
-    ['省', feature.get('province')],
-    ['市', feature.get('city')],
-    ['区（县）', feature.get('county')],
-    ['经度', feature.get('lon')],
-    ['纬度', feature.get('lat')],
-    ['时间', feature.get('datetime')],
-  ]
-
-  return rows
-    .map(([label, value]) => (
-      `<div><span style="color:#fff45c;font-weight:700;">${escapeHtml(label)}：</span>${escapeHtml(value || '-')}</div>`
-    ))
-    .join('')
-}
-
-function escapeHtml(value: unknown) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 function createElectricLineFeatures(

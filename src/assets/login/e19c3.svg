@@ -1,0 +1,6 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="480" height="480" viewBox="0 0 480 480" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Radar sweep">
+<path id="Radar scanning sector" d="M240 0C276.153 -1.58028e-06 311.838 8.16754 344.392 23.8927L240 240L240 0Z" fill="#5FD8F5" fill-opacity="0.055"/>
+<rect id="Radar scanning beam" x="239.5" width="1" height="240" fill="#94E9FF" fill-opacity="0.55"/>
+</g>
+</svg>

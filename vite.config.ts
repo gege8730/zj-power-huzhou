@@ -4,6 +4,7 @@ import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import vue from '@vitejs/plugin-vue'
+import { stripConsole } from './vite-plugin-strip-console'
 
 function stripVueUseInvalidPureAnnotations(): Plugin {
   return {
@@ -28,7 +29,31 @@ function stripVueUseInvalidPureAnnotations(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd())
   const elementPlusResolver = ElementPlusResolver({ importStyle: 'css' })
-  const thunderProxyTarget = env.VITE_APP_THUNDER_PROXY_TARGET || env.VITE_APP_PROXY_TARGET
+  // 数据接口（/hz/api）可单独指向一套网关，便于内网后端不可达时切到公网同源接口
+  const dataProxyTarget = env.VITE_APP_DATA_PROXY_TARGET || env.VITE_APP_PROXY_TARGET
+  const thunderProxyTarget = env.VITE_APP_THUNDER_PROXY_TARGET || dataProxyTarget
+
+  /**
+   * 开发环境经 Vite 代理访问公网后端时，后端 Set-Cookie 带 Domain=zj121.com + Secure，
+   * 浏览器在 localhost（http）下会拒绝存储该 Cookie，导致登录后业务接口仍是 -2004。
+   * 这里在代理响应里剥掉 Domain / Secure / SameSite，让 Cookie 落到 localhost 域下。
+   * 生产环境（szpt.zj121.com 同域）无需此处理即可携带 Cookie，但落地的是
+   * Domain=.zj121.com 的 Cookie —— 登录态失效时必须在 clearAuthCookie 里带同样的
+   * Domain 才能删掉，否则会「守卫判已登录 → 接口判过期 → 跳回登录页」反复横跳。
+   * 本地因剥离了 Domain（host-only），不带 Domain 的清除恰好生效，所以不复现。
+   */
+  const rewriteCookie = (proxy: any) => {
+    proxy.on('proxyRes', (proxyRes: any) => {
+      const setCookies = proxyRes.headers?.['set-cookie'] as string[] | undefined
+      if (!setCookies) return
+      proxyRes.headers['set-cookie'] = setCookies.map((c) =>
+        c
+          .replace(/;\s*domain=[^;]+/gi, '')
+          .replace(/;\s*secure/gi, '')
+          .replace(/;\s*samesite=[^;]+/gi, '')
+      )
+    })
+  }
 
   return {
     base: env.VITE_APP_BASE_URL,
@@ -39,6 +64,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       stripVueUseInvalidPureAnnotations(),
+      stripConsole(),
       vue(),
       AutoImport({
         resolvers: [elementPlusResolver],
@@ -81,27 +107,68 @@ export default defineConfig(({ mode }) => {
                 name: 'gridfield',
                 test: /[\\/]node_modules[\\/]@zjqx[\\/]gridfield[\\/]/,
               },
-              {
-                name: 'vendor',
-                test: /[\\/]node_modules[\\/]/,
-              },
+              // 不要再加 `node_modules` 兜底分组：rolldown 的 codeSplitting 会把
+              // dayjs 这类 UMD 包的 CommonJS 包装函数排到调用之后，生产包首次执行就抛
+              // TypeError: e is not a function，页面直接白屏（dev 模式不复现）。
+              // 其余依赖交给默认分块，与兜底分组的首屏体积基本相同。
             ],
           },
         },
       } as any,
     },
     server: {
-      port: 5173,
+       port: 5174,
+      // 根目录的 dist.zip / dist/ 会被 chokidar 监听，压缩包被占用时触发 EBUSY 让 dev 进程退出
+      watch: {
+        ignored: ['**/dist.zip', '**/dist/**', '**/*.zip'],
+      },
       proxy: {
         '/hz/api/thunderList': {
           target: thunderProxyTarget,
           changeOrigin: true,
           secure: false,
         },
-        '/hz/api': {
+        '/hz/auth': {
           target: env.VITE_APP_PROXY_TARGET,
           changeOrigin: true,
           secure: false,
+        },
+        '/hz/api/auth': {
+          target: env.VITE_APP_PROXY_TARGET,
+          changeOrigin: true,
+          secure: false,
+          configure: rewriteCookie,
+        },
+        '/hz/api': {
+          target: dataProxyTarget,
+          changeOrigin: true,
+          secure: false,
+          configure: rewriteCookie,
+        },
+        // 签名网关（短临/短期/重要天气/预警统计/城镇文件）——开发走同源代理，
+        // 登录 Cookie 才能带过去，否则 zjcloud-gw 会判 -2004 用户未登录
+        '/zjcloud-gw': {
+          target: 'https://szpt.zj121.com',
+          changeOrigin: true,
+          secure: false,
+          rewrite: (path: string) => path.replace(/^\/zjcloud-gw/, '/sph-main/zjcloud-gw'),
+          configure: rewriteCookie,
+        },
+        // 台风页内嵌 iframe：dev 下同源代理到公网（原站点带 X-Frame-Options: SAMEORIGIN，
+        // 非同源会被浏览器拦截），生产同域无需代理
+        '/sph-main/typhoon': {
+          target: 'https://szpt.zj121.com',
+          changeOrigin: true,
+          secure: false,
+        },
+        // 城镇天气文件（气象信息快报 / 电力中长期预报）托管在 g.hz121.com.cn，
+        // 该域不带 Access-Control-Allow-Origin，pdfjs 直接跨域取会 Failed to fetch，
+        // 因此统一走同源代理。生产需在 nginx 配同名 location（见 README 备注）。
+        '/hz-file': {
+          target: 'https://g.hz121.com.cn',
+          changeOrigin: true,
+          secure: false,
+          rewrite: (path: string) => path.replace(/^\/hz-file/, ''),
         },
       },
     },

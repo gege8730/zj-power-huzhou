@@ -6,6 +6,8 @@ import type {
   AxiosResponse,
 } from "axios";
 import { ElMessage } from "element-plus";
+import { clearAuthCookie, isAuthExpiredCode } from "@/utils/authCookie";
+import { redirectToLogin } from "@/utils/authRoute";
 
 /** 后端响应通用结构 */
 export interface ApiResponse<T = any> {
@@ -145,9 +147,85 @@ function buildSignedRequest(params: any, sortedBody: any) {
   };
 }
 const service: AxiosInstance = axios.create({
-  baseURL: "https://szpt.zj121.com/sph-main/zjcloud-gw",
+  // 开发走 Vite 代理 /zjcloud-gw（同源，登录 Cookie 才能带过去）；
+  // 生产同域 szpt.zj121.com，用 /sph-main/zjcloud-gw 相对路径，由 nginx 反代。
+  baseURL: import.meta.env.PROD ? "/sph-main/zjcloud-gw" : "/zjcloud-gw",
   timeout: 15000,
+  withCredentials: true,
 });
+
+// ──────── Token 无感刷新（骨架，待后端提供 refreshToken 接口后启用） ────────
+/** 刷新 token 接口地址；留空则不启用无感刷新，401 直接踢回登录页 */
+const AUTH_REFRESH_URL = "";
+
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  /** 标记为刷新请求，避免 401 递归 */
+  _retry?: boolean;
+}
+
+let isRefreshing = false;
+let pendingQueue: Array<(newToken: string | null) => void> = [];
+
+/** 清空本地登录态并整页跳回登录页（避免循环依赖，不用 router） */
+function clearAuthAndRedirect() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("refreshToken");
+  localStorage.removeItem("userInfo");
+  localStorage.removeItem("permissions");
+  clearAuthCookie();
+  // hash 模式：登录页是 /sph-main/hz_qx/#/login，跳转与判重交给 authRoute 统一处理
+  redirectToLogin();
+}
+
+/** 401 处理：有 refreshToken 则尝试无感刷新，否则踢回登录 */
+async function handleAuthExpired(config: RetryableRequestConfig) {
+  const refreshToken = localStorage.getItem("refreshToken");
+  if (!AUTH_REFRESH_URL || !refreshToken) {
+    ElMessage.error("登录已过期，请重新登录");
+    clearAuthAndRedirect();
+    return Promise.reject(new Error("登录已过期，请重新登录"));
+  }
+
+  // 并发去重：其他请求排队，等刷新完成后用新 token 重放
+  if (isRefreshing) {
+    return new Promise((resolve, reject) => {
+      pendingQueue.push((newToken) => {
+        if (newToken) {
+          config.headers.Authorization = `Bearer ${newToken}`;
+          resolve(service(config));
+        } else {
+          reject(new Error("登录已过期，请重新登录"));
+        }
+      });
+    });
+  }
+
+  isRefreshing = true;
+  try {
+    const res = await service.post(
+      AUTH_REFRESH_URL,
+      { refreshToken },
+      { _retry: true } as any,
+    );
+    const newToken = (res as any)?.DS?.token;
+    if (newToken) {
+      localStorage.setItem("token", newToken);
+      pendingQueue.forEach((cb) => cb(newToken));
+      pendingQueue = [];
+      config.headers.Authorization = `Bearer ${newToken}`;
+      return service(config);
+    }
+    throw new Error("刷新令牌失效");
+  } catch {
+    pendingQueue.forEach((cb) => cb(null));
+    pendingQueue = [];
+    ElMessage.error("登录已过期，请重新登录");
+    clearAuthAndRedirect();
+    return Promise.reject(new Error("登录已过期，请重新登录"));
+  } finally {
+    isRefreshing = false;
+  }
+}
 
 // ──────── 请求拦截器 ────────
 service.interceptors.request.use(
@@ -186,12 +264,9 @@ service.interceptors.response.use(
       return response.data as any;
     }
 
-    // 登录过期
-    if (code === "401") {
-      localStorage.removeItem("token");
-      ElMessage.error("登录已过期，请重新登录");
-      // 可在此处跳转登录页：window.location.href = '/login'
-      return Promise.reject(new Error(returnMessage || "未授权"));
+    // 登录过期：优先无感刷新，失败则踢回登录页
+    if (isAuthExpiredCode(code)) {
+      return handleAuthExpired(response.config as RetryableRequestConfig);
     }
 
     ElMessage.error(returnMessage || "请求失败");
