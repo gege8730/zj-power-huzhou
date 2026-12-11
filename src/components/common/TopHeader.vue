@@ -111,9 +111,11 @@
           </div>
         </teleport>
       </div>
-      <span
+      <button
         class="fullscreen-btn"
+        type="button"
         :class="{ active: layoutStore.isMapFullscreen }"
+        :aria-label="layoutStore.isMapFullscreen ? '退出全屏' : '全屏'"
         :title="layoutStore.isMapFullscreen ? '退出全屏' : '全屏'"
         @click="layoutStore.toggleMapFullscreen()"
       >
@@ -146,7 +148,7 @@
           </g>
         </svg>
         <span>{{ layoutStore.isMapFullscreen ? "退出全屏" : "全屏" }}</span>
-      </span>
+      </button>
     </div>
   </header>
 </template>
@@ -260,8 +262,11 @@ async function handleLogout() {
   try {
     // 通知后端销毁会话（失败不阻塞本地退出）
     await logoutApi();
-  } catch {
-    /* 忽略：后端未提供退出接口或网络异常时，仍执行本地清理 */
+  } catch (error) {
+    // 后端未提供退出接口或网络异常时仍执行本地清理，但开发期把失败原因暴露出来
+    if (import.meta.env.DEV) {
+      console.warn("[TopHeader] 退出接口调用失败，继续本地清理", error);
+    }
   }
 
   userStore.logout();
@@ -338,7 +343,7 @@ onUnmounted(() => {
       rgba(222, 196, 74, 0.72) 100%
     );
   /* 顶部导航选中态：字号放大 + 加粗，让当前页签和其它页签拉开差距 */
-  --tab-active-font-size: clamp(0.92rem, 1.15vw, 1.16rem);
+  --tab-active-font-size: clamp(1.02rem, 1.2vw, 1.3rem);
   --tab-active-font-weight: 800;
   grid-column: 1 / -1;
   grid-row: 1;
@@ -449,7 +454,7 @@ onUnmounted(() => {
 }
 .home {
   // margin-left: clamp(0.5rem, 1vw, 2.2rem);
-  font-size: clamp(0.8rem, 1vw, 1rem);
+  font-size: clamp(0.9rem, 1.05vw, 1.15rem);
   // letter-spacing: 0.12em;
   z-index: 2;
   // display: flex;
@@ -493,7 +498,7 @@ onUnmounted(() => {
   display: flex;
 }
 .query_pivot {
-  font-size: clamp(0.8rem, 1vw, 1rem);
+  font-size: clamp(0.9rem, 1.05vw, 1.15rem);
   letter-spacing: 0.12em;
   z-index: 2;
   width: 33.333%;

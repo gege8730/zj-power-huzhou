@@ -33,8 +33,10 @@
             class="material-tab"
             :class="{ active: tab === activeTab }"
             type="button"
-            @click="activeTab = tab"
+            :disabled="loading"
+            @click="switchTab(tab)"
           >
+            <i v-if="loading && tab === activeTab" class="tab-spinner" />
             {{ tab }}
           </button>
         </div>
@@ -57,7 +59,14 @@
             </div>
           </div>
 
-          <div v-if="!pagedFiles.length" class="material-empty">{{ loading ? '加载中…' : '暂无数据' }}</div>
+          <div v-if="errorMessage" class="material-error">
+            <span>{{ errorMessage }}</span>
+            <button type="button" class="retry-btn" @click="retryLoad">重试</button>
+          </div>
+          <div v-else-if="!pagedFiles.length" class="material-empty">
+            <i v-if="loading" class="list-spinner" />
+            {{ loading ? '加载中…' : '暂无数据' }}
+          </div>
         </div>
 
         <div ref="footRef" class="material-foot">
@@ -85,12 +94,14 @@
         </div>
       </section>
 
-      <section class="viewer-panel">
+      <section class="viewer-panel" v-loading="previewLoading">
         <iframe
           v-if="previewSrc"
           class="pdf-frame"
           :src="previewSrc"
           title="PDF 预览"
+          @load="previewLoading = false"
+          @error="previewLoading = false"
         />
         <div v-else class="viewer-empty">暂无可预览文件</div>
       </section>
@@ -100,6 +111,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import TopHeader from '@/components/common/TopHeader.vue'
 import { getTyphoonReportList, getHzTownFile } from '@/api/weather'
 
@@ -132,7 +144,13 @@ const currentPage = ref(1)
 /** 每个 tab 各自的文件列表，切换 tab 不再清空 */
 const tabFiles = ref<Record<string, MaterialItem[]>>({})
 const loading = ref(false)
+/** 最新一次加载的错误信息，非空时在列表区域显示错误态与重试入口 */
+const errorMessage = ref('')
+/** 预览 iframe 的加载态；load/error 事件或 15s 超时后清除 */
+const previewLoading = ref(false)
 const activeKey = ref('')
+let previewLoadTimer: number | undefined
+const PREVIEW_LOAD_TIMEOUT_MS = 15000
 
 function formatTitle(fileName: string) {
   return fileName.replace(/\.pdf$/i, '').replace(/_/g, '-')
@@ -206,6 +224,7 @@ function mapTownFiles(list: TownFileItem[]): MaterialItem[] {
 async function loadTab(tab: string) {
   if (tabFiles.value[tab]?.length) return
   loading.value = true
+  errorMessage.value = ''
   try {
     if (tab === TABS[0]) {
       const res = await getTyphoonReportList()
@@ -220,10 +239,34 @@ async function loadTab(tab: string) {
       tabFiles.value = { ...tabFiles.value, [tab]: mapTownFiles(rows) }
     }
   } catch (error) {
-    console.warn(`获取${tab}失败:`, error)
+    errorMessage.value = `${tab}加载失败，请重试`
+    if (import.meta.env.DEV) { console.warn(`获取${tab}失败:`, error) }
+    ElMessage.error(`${tab}加载失败，请重试`)
   } finally {
     loading.value = false
   }
+}
+
+/** 切换 tab：加载中禁用按钮，避免并发请求互相覆盖 */
+function switchTab(tab: string) {
+  if (loading.value || tab === activeTab.value) return
+  activeTab.value = tab
+}
+
+/** 错误态重试：清掉错误信息后重新拉取当前 tab */
+function retryLoad() {
+  errorMessage.value = ''
+  void loadTab(activeTab.value)
+}
+
+function startPreviewLoad() {
+  if (previewLoadTimer !== undefined) window.clearTimeout(previewLoadTimer)
+  // iframe 的 load 事件可能在 v-if 渲染前就排队，这里以是否有 src 为准开启加载态
+  previewLoading.value = Boolean(previewSrc.value)
+  previewLoadTimer = window.setTimeout(() => {
+    previewLoading.value = false
+    previewLoadTimer = undefined
+  }, PREVIEW_LOAD_TIMEOUT_MS)
 }
 
 const files = computed<MaterialItem[]>(() => tabFiles.value[activeTab.value] ?? [])
@@ -306,6 +349,10 @@ const previewSrc = computed(() => {
   return `${encodeURI(url)}#toolbar=1&navpanes=1&scrollbar=1&zoom=${zoom}`
 })
 
+watch(previewSrc, () => {
+  startPreviewLoad()
+})
+
 function goPage(page: number) {
   const next = Math.min(Math.max(1, page), totalPages.value)
   currentPage.value = next
@@ -348,6 +395,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   pagerObserver?.disconnect()
   pagerObserver = null
+  if (previewLoadTimer !== undefined) window.clearTimeout(previewLoadTimer)
 })
 </script>
 
@@ -506,9 +554,31 @@ onBeforeUnmount(() => {
   transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
 
+.material-tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
 .material-tab:hover {
   color: #fff;
   border-color: rgba(86, 200, 255, 0.85);
+}
+
+.tab-spinner,
+.list-spinner {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.35em;
+  vertical-align: -0.05em;
+  border: 2px solid rgba(120, 210, 255, 0.35);
+  border-top-color: #7fdcff;
+  border-radius: 50%;
+  animation: material-spin 0.8s linear infinite;
+}
+
+@keyframes material-spin {
+  to { transform: rotate(360deg); }
 }
 
 .material-tab.active {
@@ -585,6 +655,31 @@ onBeforeUnmount(() => {
   color: rgba(180, 214, 240, 0.7);
   font-size: 0.85vw;
   text-align: center;
+}
+
+.material-error {
+  padding: 2vw 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.8rem;
+  color: #ff9a9a;
+  font-size: 0.85vw;
+  text-align: center;
+}
+
+.retry-btn {
+  padding: 0.3rem 0.9rem;
+  color: #eaf6ff;
+  font-size: 0.8vw;
+  background: rgba(0, 90, 160, 0.9);
+  border: 1px solid rgba(86, 200, 255, 0.75);
+  border-radius: 0.16rem;
+  cursor: pointer;
+}
+
+.retry-btn:hover {
+  background: rgba(10, 110, 190, 0.95);
 }
 
 .material-foot {

@@ -8,6 +8,11 @@ import type {
 import { ElMessage } from "element-plus";
 import { clearAuthCookie, isAuthExpiredCode } from "@/utils/authCookie";
 import { redirectToLogin } from "@/utils/authRoute";
+import {
+  backoffDelay,
+  createAuthExpirySingleFlight,
+  createInFlightDedupe,
+} from "@/utils/asyncUtils";
 
 /** 后端响应通用结构 */
 export interface ApiResponse<T = any> {
@@ -23,11 +28,17 @@ interface RequestConfig extends AxiosRequestConfig {
 }
 const appKey = import.meta.env.VITE_APP_KEY;
 const appSecret = import.meta.env.VITE_APP_SECRET;
+/**
+ * 签名交给网关代理（VITE_APP_SIGN_BFF=1）时，本地不再计算签名头，
+ * 由代理在转发前注入 appKey/nonce/timestamp/sign，避免浏览器暴露密钥参与签名。
+ */
+const signBff = import.meta.env.VITE_APP_SIGN_BFF === "1";
 
 /**
  * 接口签名。
- * 注意：crypto.randomUUID / crypto.subtle 只在安全上下文（HTTPS 或 localhost）可用，
- * 用局域网 IP 走 http 打开页面时它们是 undefined，这里必须自带兜底实现。
+ * 优先用 crypto.subtle.digest（非阻塞），不可用时回退到自带纯 JS SHA-256。
+ * crypto.randomUUID / crypto.subtle 只在安全上下文（HTTPS 或 localhost）可用，
+ * 用局域网 IP 走 http 打开页面时它们是 undefined，所以保留兜底实现。
  */
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -104,6 +115,27 @@ function sha256(value: string): string {
   return Array.from(hash, (item) => item.toString(16).padStart(8, "0")).join("");
 }
 
+/**
+ * 异步 SHA-256：安全上下文用 crypto.subtle（不占主线程），否则回退纯 JS。
+ * 缓存键为「完整的待签名文本」——nonce/timestamp 每次不同，因此缓存主要
+ * 命中的是完全相同的稳定输入；绝不改变最终签名字符串，保证后端校验一致。
+ */
+const signDigestCache = new Map<string, string>();
+async function sha256Async(value: string): Promise<string> {
+  const cached = signDigestCache.get(value);
+  if (cached !== undefined) return cached;
+  let digest: string;
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const bytes = await subtle.digest("SHA-256", new TextEncoder().encode(value));
+    digest = Array.from(new Uint8Array(bytes), (item) => item.toString(16).padStart(2, "0")).join("");
+  } else {
+    digest = sha256(value);
+  }
+  if (signDigestCache.size < 2000) signDigestCache.set(value, digest);
+  return digest;
+}
+
 function nonce() {
   const cryptoApi = globalThis.crypto;
   if (typeof cryptoApi?.randomUUID === "function") {
@@ -125,7 +157,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
-function buildSignedRequest(params: any, sortedBody: any) {
+async function buildSignedRequest(params: any, sortedBody: any) {
   if (!appKey || !appSecret) throw new Error("未配置业务接口签名参数");
   const timestamp = Date.now().toString();
   const nonceValue = nonce();
@@ -138,7 +170,7 @@ function buildSignedRequest(params: any, sortedBody: any) {
     ? JSON.stringify(sortedBody)
     : "";
   const headerText = `appKey=${appKey}&nonce=${nonceValue}&timestamp=${timestamp}`;
-  const sign = sha256(paramsText + bodyText + headerText + appSecret);
+  const sign = await sha256Async(paramsText + bodyText + headerText + appSecret);
   return {
     appKey,
     timestamp,
@@ -149,10 +181,23 @@ function buildSignedRequest(params: any, sortedBody: any) {
 const service: AxiosInstance = axios.create({
   // 开发走 Vite 代理 /zjcloud-gw（同源，登录 Cookie 才能带过去）；
   // 生产同域 szpt.zj121.com，用 /sph-main/zjcloud-gw 相对路径，由 nginx 反代。
-  baseURL: import.meta.env.PROD ? "/sph-main/zjcloud-gw" : "/zjcloud-gw",
+  // 生产前缀可用 VITE_APP_SIGNED_BASE_URL 覆盖。
+  baseURL: import.meta.env.VITE_APP_SIGNED_BASE_URL ||
+    (import.meta.env.PROD ? "/sph-main/zjcloud-gw" : "/zjcloud-gw"),
   timeout: 15000,
   withCredentials: true,
 });
+
+/** 相同 GET（method+url+params+data）在飞时复用同一个 Promise，避免重复请求 */
+const getDedupe = createInFlightDedupe<ApiResponse<any>>();
+function dedupeKey(config: RequestConfig): string {
+  return [
+    (config.method || "GET").toUpperCase(),
+    config.url || "",
+    JSON.stringify(config.params ?? null),
+    JSON.stringify(config.data ?? null),
+  ].join("|");
+}
 
 // ──────── Token 无感刷新（骨架，待后端提供 refreshToken 接口后启用） ────────
 /** 刷新 token 接口地址；留空则不启用无感刷新，401 直接踢回登录页 */
@@ -161,10 +206,18 @@ const AUTH_REFRESH_URL = "";
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   /** 标记为刷新请求，避免 401 递归 */
   _retry?: boolean;
+  /** 幂等 GET 已重试次数（最多 1 次） */
+  _retryCount?: number;
 }
 
-let isRefreshing = false;
-let pendingQueue: Array<(newToken: string | null) => void> = [];
+/**
+ * 401 爆发去重：同一轮过期只弹一次提示、只清一次登录态/跳一次登录页，
+ * 其余并发过期请求静默拒绝（与轻量客户端同一 helper 形态）。
+ */
+const onAuthExpired = createAuthExpirySingleFlight((message: string) => {
+  ElMessage.error(message);
+  clearAuthAndRedirect();
+});
 
 /** 清空本地登录态并整页跳回登录页（避免循环依赖，不用 router） */
 function clearAuthAndRedirect() {
@@ -173,7 +226,7 @@ function clearAuthAndRedirect() {
   localStorage.removeItem("userInfo");
   localStorage.removeItem("permissions");
   clearAuthCookie();
-  // hash 模式：登录页是 /sph-main/hz_qx/#/login，跳转与判重交给 authRoute 统一处理
+  // history 模式：登录页由路由守卫/authRoute 统一判重跳转，避免循环依赖
   redirectToLogin();
 }
 
@@ -181,8 +234,7 @@ function clearAuthAndRedirect() {
 async function handleAuthExpired(config: RetryableRequestConfig) {
   const refreshToken = localStorage.getItem("refreshToken");
   if (!AUTH_REFRESH_URL || !refreshToken) {
-    ElMessage.error("登录已过期，请重新登录");
-    clearAuthAndRedirect();
+    onAuthExpired("登录已过期，请重新登录");
     return Promise.reject(new Error("登录已过期，请重新登录"));
   }
 
@@ -212,6 +264,7 @@ async function handleAuthExpired(config: RetryableRequestConfig) {
       localStorage.setItem("token", newToken);
       pendingQueue.forEach((cb) => cb(newToken));
       pendingQueue = [];
+      onAuthExpired.reset();
       config.headers.Authorization = `Bearer ${newToken}`;
       return service(config);
     }
@@ -219,13 +272,15 @@ async function handleAuthExpired(config: RetryableRequestConfig) {
   } catch {
     pendingQueue.forEach((cb) => cb(null));
     pendingQueue = [];
-    ElMessage.error("登录已过期，请重新登录");
-    clearAuthAndRedirect();
+    onAuthExpired("登录已过期，请重新登录");
     return Promise.reject(new Error("登录已过期，请重新登录"));
   } finally {
     isRefreshing = false;
   }
 }
+
+let isRefreshing = false;
+let pendingQueue: Array<(newToken: string | null) => void> = [];
 
 // ──────── 请求拦截器 ────────
 service.interceptors.request.use(
@@ -234,12 +289,16 @@ service.interceptors.request.use(
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (signBff) {
+      // 代理签名模式：签名头由网关注入，本地不计算、不暴露密钥参与签名
+      return config;
+    }
     const method = config.method?.toUpperCase() || "GET";
     const params = config.params || {};
     const body = method === "POST" ? config.data || {} : {};
 
-    // 计算签名头（纯 JS 实现，不依赖安全上下文）
-    const signedHeaders = buildSignedRequest(params, body);
+    // 计算签名头（优先 crypto.subtle，纯 JS 兜底）
+    const signedHeaders = await buildSignedRequest(params, body);
 
     // 合并到请求头
     config.headers.set(signedHeaders);
@@ -258,6 +317,7 @@ service.interceptors.response.use(
 
     const { returnCode, returnMessage } = response.data;
     const code = String(returnCode);
+    const silent = Boolean((response.config as RequestConfig).skipErrorHandler);
 
     // 业务状态码判断（根据实际后端约定调整）
     if (code === "0") {
@@ -269,19 +329,35 @@ service.interceptors.response.use(
       return handleAuthExpired(response.config as RetryableRequestConfig);
     }
 
-    ElMessage.error(returnMessage || "请求失败");
+    if (!silent) ElMessage.error(returnMessage || "请求失败");
     return Promise.reject(new Error(returnMessage || "请求失败"));
   },
   (error) => {
-    const msg =
-      error.response?.data?.returnMessage || error.returnMessage || "网络异常";
-    ElMessage.error(msg);
+    const config = error.config as RetryableRequestConfig | undefined;
+    const silent = Boolean((config as RequestConfig | undefined)?.skipErrorHandler);
+    // 主动取消的请求不重试、不弹错（signal 由调用方透传，axios 原生支持）
+    const canceled = error.code === "ERR_CANCELED" || Boolean(config?.signal?.aborted);
+    const method = (config?.method || "").toUpperCase();
+    const status = error.response?.status as number | undefined;
+    const retryable = !error.response || (status !== undefined && status >= 500);
+    const attempts = config?._retryCount || 0;
+
+    if (config && method === "GET" && attempts < 1 && !canceled && retryable) {
+      config._retryCount = attempts + 1;
+      return backoffDelay(attempts).then(() => service(config));
+    }
+    if (canceled) return Promise.reject(error);
+    const msg = error.response?.data?.returnMessage || error.returnMessage || "网络异常";
+    if (!silent) ElMessage.error(msg);
     return Promise.reject(error);
   },
 );
 
 // ──────── 通用请求方法 ────────
 function request<T = any>(config: RequestConfig): Promise<ApiResponse<T>> {
+  if ((config.method || "").toUpperCase() === "GET") {
+    return getDedupe.run(dedupeKey(config), () => service(config) as unknown as Promise<ApiResponse<T>>);
+  }
   return service(config) as unknown as Promise<ApiResponse<T>>;
 }
 

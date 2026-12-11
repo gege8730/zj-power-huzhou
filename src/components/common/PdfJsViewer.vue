@@ -39,22 +39,22 @@
 
       <span class="tb-sep" />
 
-      <button class="tb-btn" type="button" title="手写批注">
+      <button class="tb-btn is-disabled" type="button" title="手写批注：功能开发中" disabled>
         <svg viewBox="0 0 24 24"><path d="M5 19c4-1 5-6 8-9s4-4 6-4" /><path d="M4 21h12" /></svg>
       </button>
 
       <span class="tb-sep" />
 
-      <button class="tb-btn is-disabled" type="button" title="撤销" disabled>
+      <button class="tb-btn is-disabled" type="button" title="撤销：批注功能开发中，暂无可撤销的操作" disabled>
         <svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5" /><path d="M4 12h9a6 6 0 0 1 0 12" /></svg>
       </button>
-      <button class="tb-btn is-disabled" type="button" title="重做" disabled>
+      <button class="tb-btn is-disabled" type="button" title="重做：批注功能开发中，暂无可重做的操作" disabled>
         <svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5" /><path d="M20 12h-9a6 6 0 0 0 0 12" /></svg>
       </button>
 
       <span class="tb-spacer" />
 
-      <button class="tb-btn" type="button" title="添加文件">
+      <button class="tb-btn is-disabled" type="button" title="添加文件：功能开发中" disabled>
         <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M12 12v5M9.5 14.5h5" /></svg>
       </button>
       <button class="tb-btn" type="button" title="下载" @click="download">
@@ -63,7 +63,7 @@
       <button class="tb-btn" type="button" title="打印" @click="printFile">
         <svg viewBox="0 0 24 24"><path d="M7 9V4h10v5" /><rect x="4" y="9" width="16" height="7" rx="1.5" /><path d="M7 16h10v4H7z" /></svg>
       </button>
-      <button class="tb-btn" type="button" title="更多">
+      <button class="tb-btn is-disabled" type="button" title="更多：功能开发中" disabled>
         <svg viewBox="0 0 24 24"><circle cx="12" cy="6" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="12" cy="18" r="1.4" /></svg>
       </button>
     </div>
@@ -313,6 +313,13 @@ watch(thumbVisible, () => { if (thumbVisible.value) void nextTick().then(renderT
 window.addEventListener('resize', onResize)
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
+  // 卸载时取消正在进行的渲染，避免渲染任务继续回调已销毁的 canvas
+  if (renderTask) {
+    try { renderTask.cancel() } catch { /* ignore */ }
+    renderTask = null
+  }
+  // 释放缩略图 canvas 的引用，避免长时间挂载/卸载后残留 DOM 引用
+  thumbRefs.clear()
   if (doc.value) {
     try { doc.value.destroy() } catch { /* ignore */ }
   }

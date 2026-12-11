@@ -115,9 +115,10 @@ const router = createRouter({
  * 登录守卫：
  * - 未登录只能访问 /login，其余一律踢回登录页
  * - 已登录访问 /login 自动回首页
- * - 已登录但本地没有用户信息（例如刷新页面后清过缓存）时，先拉一次用户信息再放行
+ * - 已登录但本地没有用户信息（例如刷新页面后清过缓存）时，后台补拉一次用户信息，
+ *   不 await、不阻塞导航；只有「凭证失效」才在后台踢回登录页
  */
-router.beforeEach(async (to) => {
+router.beforeEach((to) => {
   // 后端唯一真相是 Cookie（hzqx-token），localStorage.token 只是 UI 缓存。
   // 只看 token 会让「token 在、Cookie 已过期」的会话进入页面后才被接口踢走。
   const authed = hasAuthCookie()
@@ -130,26 +131,27 @@ router.beforeEach(async (to) => {
 
   const userStore = useUserStore()
   // 登录时已把用户信息落库，正常刷新不会走到这里；真拿不到时尽力补一次，
-  // 但只有「凭证失效」才踢回登录页 —— 后端未提供该接口时不能把有效会话判死。
+  // 但绝不让首屏导航等这个接口 —— 后端未提供该接口时不能阻塞有效会话。
   if (!userStore.userInfo) {
-    try {
-      const res = await getUserInfoApi()
-      const info = res?.DS as Record<string, unknown> | null
-      if (info) {
-        userStore.setUserInfo(info)
-        if (Array.isArray(info.permissions)) {
-          userStore.setPermissions(info.permissions as string[])
+    getUserInfoApi()
+      .then((res) => {
+        const info = res?.DS as Record<string, unknown> | null
+        if (info) {
+          userStore.setUserInfo(info)
+          if (Array.isArray(info.permissions)) {
+            userStore.setPermissions(info.permissions as string[])
+          }
         }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      const expired = isAuthExpiredMessage(message)
-      if (expired) {
-        userStore.logout()
-        return '/login'
-      }
-      // 接口缺失（-1006）等非鉴权问题：放行，交给页面自身的接口错误提示
-    }
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : ''
+        if (isAuthExpiredMessage(message)) {
+          // 后台发现凭证失效：注销并跳登录页（此时导航已完成，跳转会覆盖当前页）
+          userStore.logout()
+          router.push('/login')
+        }
+        // 接口缺失（-1006）等非鉴权问题：放行，交给页面自身的接口错误提示
+      })
   }
 
   return true

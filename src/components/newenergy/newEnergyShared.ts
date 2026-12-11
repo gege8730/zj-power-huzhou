@@ -1,4 +1,5 @@
 import type { WeatherGridJson } from '@zjqx/gridfield'
+import { HUZHOU_REGION_OPTIONS, type HuzhouRegionKey } from '@/constants/huzhouRegions'
 
 /** 辐射色标（0~1200 W/㎡），与首页/评估页的辐射配色保持同一色系 */
 export const RADIATION_STOPS = [
@@ -60,16 +61,10 @@ export const PERCENT_CONTOUR_LEVELS = [10, 20, 30, 40, 50, 60, 70, 80, 90]
 /** 色标模式：决定地图填色/等值线与右侧色标的配色 */
 export type ColorMode = 'radiation' | 'cloud' | 'percent'
 
-/** 地区选择：点击后地图定位到对应范围 */
-export const REGION_OPTIONS = [
-  { key: 'huzhou', name: '湖州', countyName: '' },
-  { key: 'changxing', name: '长兴', countyName: '长兴县' },
-  { key: 'anji', name: '安吉', countyName: '安吉县' },
-  { key: 'wuxing', name: '吴兴', countyName: '吴兴区' },
-  { key: 'nanxun', name: '南浔', countyName: '南浔区' },
-] as const
+/** 地区选择：点击后地图定位到对应范围（与地质灾害页共用同一套选项） */
+export const REGION_OPTIONS = HUZHOU_REGION_OPTIONS
 
-export type RegionKey = (typeof REGION_OPTIONS)[number]['key']
+export type RegionKey = HuzhouRegionKey
 
 /** 格点场范围（略大于湖州市界，靠裁边裁剪到边界内） */
 export const GRID_EXTENT = {

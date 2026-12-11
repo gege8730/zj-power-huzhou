@@ -8,7 +8,6 @@
       <div class="ne-body" ref="bodyRef">
         <!-- 地图铺满整个内容区（含左侧栏下方），左侧面板浮在地图之上，左栏因此是“透明”的 -->
         <NewEnergyMap
-          ref="mapRef"
           class="ne-map-canvas"
           :hour="hour"
           :day-offset="dayOffset"
@@ -141,70 +140,8 @@
             </div>
           </div>
 
-          <!-- 底部：更多时间 + 日期 + 时间轴（样式对齐强对流页面 MapStage / TimeAxis） -->
+          <!-- 底部：时间轴（样式对齐强对流页面 MapStage / TimeAxis） -->
           <div class="ne-bottom">
-            <div class="ne-bottom-tabs">
-              <!-- 预报产品：未来几天的日期胶囊 + 日期框（与 FY-4B 的日期选择保持一致） -->
-              <template v-if="activeForecast">
-                <button
-                  v-for="day in activeForecast.dayOptions.value"
-                  :key="day.key"
-                  type="button"
-                  class="mini-tab"
-                  :class="{ active: activeForecast.selectedDay.value === day.key }"
-                  :title="formatForecastDayTitle(day.key)"
-                  @click="selectForecastDay(day.key)"
-                >
-                  {{ day.label }}
-                </button>
-                <input
-                  class="mini-tab ne-date-input"
-                  type="date"
-                  :value="forecastDateInputValue"
-                  :min="forecastDateRange.min"
-                  :max="forecastDateRange.max"
-                  aria-label="选择日期"
-                  @change="onForecastDatePick"
-                />
-              </template>
-              <template v-else>
-                <button
-                  v-for="day in dayOptions"
-                  :key="day.key"
-                  type="button"
-                  class="mini-tab"
-                  :class="{ active: selectedDate === day.key }"
-                  :title="day.title"
-                  @click="selectDay(day.key)"
-                >
-                  {{ day.label }}
-                </button>
-                <!-- 最近 7 天之外的日期：原生日期选择器，范围限制在资料有效期内 -->
-                <input
-                  class="mini-tab ne-date-input"
-                  type="date"
-                  :value="selectedDate"
-                  :max="todayKey"
-                  :min="minDateKey"
-                  aria-label="选择日期"
-                  @change="onDatePick"
-                />
-              </template>
-              <!-- 当前时次的 FY-4B 灰度原图：预览 / 下载 -->
-              <!-- <button
-                type="button"
-                class="mini-tab"
-                :disabled="!currentBlobUrl"
-                @click="rawImageVisible = true"
-              >
-                查看原图
-              </button> -->
-              <!-- 把当前地图渲染结果导出成 PNG -->
-              <!-- <button type="button" class="mini-tab" :disabled="exporting" @click="exportMapImage">
-                {{ exporting ? '导出中…' : '导出图片' }}
-              </button> -->
-            </div>
-
             <div class="ne-timeline">
               <button
                 class="axis-control axis-prev"
@@ -252,31 +189,6 @@
               </div>
             </div>
           </div>
-
-          <!-- FY-4B 灰度原图预览：可另存为 PNG -->
-          <el-dialog
-            v-model="rawImageVisible"
-            class="ne-raw-dialog"
-            width="62vw"
-            :close-on-click-modal="true"
-            append-to-body
-          >
-            <template #header>
-              <div class="ne-raw-title">
-                FY-4B 辐射灰度原图
-                <span v-if="currentFrameLabel" class="ne-raw-time">{{ currentFrameLabel }}</span>
-              </div>
-            </template>
-            <div class="ne-raw-body">
-              <img v-if="currentBlobUrl" class="ne-raw-image" :src="currentBlobUrl" alt="FY-4B 灰度图" />
-              <div v-else class="ne-raw-empty">当前时次暂无原图</div>
-            </div>
-            <template #footer>
-              <button type="button" class="mini-tab" :disabled="!currentBlobUrl" @click="downloadRawImage">
-                下载原图
-              </button>
-            </template>
-          </el-dialog>
         </section>
       </div>
     </div>
@@ -286,7 +198,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import dayjs from 'dayjs'
-import { ElMessage } from 'element-plus'
 import leftBtn from '@/assets/left_arrow.png'
 import rightBtn from '@/assets/right_arrow.png'
 import TopHeader from '@/components/common/TopHeader.vue'
@@ -341,7 +252,6 @@ const HUZHOU_ADMIN_CODE = '330500'
 
 const bodyRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
-const mapRef = ref<InstanceType<typeof NewEnergyMap> | null>(null)
 /** 地图铺满整个内容区，湖州要居中在“左栏右侧”的可视区，需要把这部分留白告诉地图 */
 const mapLeftInset = ref(0)
 let bodyObserver: ResizeObserver | null = null
@@ -410,11 +320,11 @@ const legendUnit = computed(() => {
 })
 
 /**
- * 日期维度：卫星与站点资料按天取文件列表，所以「选时间」的第一步是选日期。
- * 常用日期（最近 7 天）铺成胶囊，更早的用原生日期框挑，范围限制在资料保留期内。
+ * 日期维度：卫星与站点资料按天取文件列表，页面上固定取今天；
+ * 今天没有白天有效帧时自动往前找，最多回看 QUICK_DAY_COUNT 天。
  */
 const QUICK_DAY_COUNT = 7
-/** 产品资料保留天数：再往前接口不会返回文件，日期框也限制到这里 */
+/** 产品资料保留天数：再往前接口不会返回文件，自动往前找时也限制到这里 */
 const MAX_DAYS_BACK = 30
 
 const todayKey = dayjs().format('YYYY-MM-DD')
@@ -423,14 +333,6 @@ const minDateKey = dayjs().subtract(MAX_DAYS_BACK, 'day').format('YYYY-MM-DD')
 const selectedDate = ref(todayKey)
 /** 自动跨日期兜底时记下原日期，用于在页面上说明「为什么不是今天」 */
 const autoSwitchedFrom = ref('')
-
-const dayOptions = computed(() =>
-  Array.from({ length: QUICK_DAY_COUNT }, (_, index) => {
-    const date = dayjs().subtract(index, 'day')
-    const label = index === 0 ? '今天' : index === 1 ? '昨天' : date.format('M月D日')
-    return { key: date.format('YYYY-MM-DD'), label, title: date.format('YYYY年M月D日') }
-  }),
-)
 
 /** 与今天相差的天数（今天 0、昨天 1…），地图示意格点场用它做轻微扰动 */
 const dayOffset = computed(() =>
@@ -442,14 +344,21 @@ const parsedGrid = ref<ScmocPngGrid | null>(null)
 const listLoading = ref(false)
 const imageLoading = ref(false)
 const errorMessage = ref('')
+/** 缓存上限：来回切帧够用即可，避免长时间播放后无界增长 */
+const GRID_CACHE_LIMIT = 40
+const STATION_CACHE_LIMIT = 40
+
+/** 简单容量淘汰：超出上限时按插入顺序移除最旧的条目，并保留仍在使用的 key */
+function trimCache<T>(cache: Map<string, T>, limit: number, protectedKeys: string[] = []) {
+  while (cache.size > limit) {
+    const oldest = [...cache.keys()].find((key) => !protectedKeys.includes(key))
+    if (!oldest) break
+    cache.delete(oldest)
+  }
+}
+
 /** 已解析过的灰度图，来回切时次不用重复下载 */
 const gridCache = new Map<string, ScmocPngGrid>()
-
-/** 当前时次的原图（blob URL）与预览弹窗状态 */
-const currentBlobUrl = ref('')
-const currentFrameLabel = ref('')
-const rawImageVisible = ref(false)
-const exporting = ref(false)
 
 /** 站点辐射：时次列表与当前时次的站点数据 */
 const stationTimes = ref<string[]>([])
@@ -574,7 +483,7 @@ const forecastDayEmpty = computed(() => {
 const emptyHintText = computed(() => {
   if (errorMessage.value) return errorMessage.value
   if (forecastDayEmpty.value) {
-    return `${formatForecastDayTitle(activeForecast.value?.selectedDay.value ?? '')}暂无该要素预报时次，请切换其它日期`
+    return `${formatForecastDayTitle(activeForecast.value?.selectedDay.value ?? '')}暂无该要素预报时次`
   }
   // 下面两条都是 FY-4B 卫星辐射专属，切到预报要素后不能继续显示
   if (!isFy4b.value) return ''
@@ -757,7 +666,7 @@ async function loadFy4bFileList(options: { fallbackToPreviousDay?: boolean } = {
     fy4bFiles.value = list
     if (!fy4bFiles.value.length) {
       parsedGrid.value = null
-      errorMessage.value = '该日期暂无 FY-4B 辐射产品'
+      errorMessage.value = '暂无 FY-4B 辐射产品'
       return
     }
     // 默认落在白天最接近当前时刻的时次（夜间帧整幅缺测，不能默认停在最后一帧）
@@ -777,19 +686,9 @@ async function loadFy4bFileList(options: { fallbackToPreviousDay?: boolean } = {
 /** 图像请求序号：快速切换时次时丢弃过期结果，避免旧帧覆盖新帧 */
 let imageSerial = 0
 
-/** 每次打印复用同一个 blob URL，避免控制台里堆一堆临时地址 */
-const blobUrlCache = new Map<string, string>()
-
-function getBlobUrl(filePath: string, blob: Blob) {
-  const cached = blobUrlCache.get(filePath)
-  if (cached) return cached
-  const url = URL.createObjectURL(blob)
-  blobUrlCache.set(filePath, url)
-  return url
-}
-
-/** 打印当前选中时次的 FY-4B 灰度图信息，便于核对接口数据与渲染结果 */
-function logFy4bFrame(file: Fy4bGridFile, grid: ScmocPngGrid, source: string, blob?: Blob) {
+/** 打印当前选中时次的 FY-4B 灰度图信息，便于核对接口数据与渲染结果（仅开发环境） */
+function logFy4bFrame(file: Fy4bGridFile, grid: ScmocPngGrid, source: string) {
+  if (!import.meta.env.DEV) return
   const meta = grid.meta
   const values = grid.values
   let min = Infinity
@@ -814,7 +713,6 @@ function logFy4bFrame(file: Fy4bGridFile, grid: ScmocPngGrid, source: string, bl
     filePath: file.filePath,
     api: fileApi,
     from: source,
-    blobUrl: blob ? getBlobUrl(file.filePath, blob) : blobUrlCache.get(file.filePath),
     grid: meta.width + ' x ' + meta.height,
     lon: meta.sLon + ' ~ ' + meta.eLon,
     lat: meta.sLat + ' ~ ' + meta.eLat,
@@ -840,7 +738,7 @@ async function prefetchFy4b(index: number) {
     const blob = await downloadFy4bGridFile({ ptime: file.ptime, filePath: file.filePath })
     const grid = await parseScmocPngData(blob)
     gridCache.set(file.filePath, grid)
-    if (!blobUrlCache.has(file.filePath)) blobUrlCache.set(file.filePath, getBlobUrl(file.filePath, blob))
+    trimCache(gridCache, GRID_CACHE_LIMIT, [fy4bFiles.value[tickIndex.value]?.filePath].filter(Boolean) as string[])
   } catch {
     // 预取失败不提示：真正切到该帧时会重新请求并给出错误信息
   } finally {
@@ -865,9 +763,6 @@ async function loadFy4bFileAt(index: number) {
     // 上一次网络请求已被这次切换作废，它的 finally 不会再清这个标志，这里补一次
     imageLoading.value = false
     parsedGrid.value = cached
-    // 缓存命中时 blob URL 仍在 blobUrlCache 里（首次下载时生成）
-    currentBlobUrl.value = blobUrlCache.get(file.filePath) || ''
-    currentFrameLabel.value = parsePtime(file.ptime).format('YYYY-MM-DD HH:mm')
     logFy4bFrame(file, cached, 'cache')
     prefetchNeighbors(index)
     return
@@ -880,60 +775,21 @@ async function loadFy4bFileAt(index: number) {
     const grid = await parseScmocPngData(blob)
     if (serial !== imageSerial) return
     gridCache.set(file.filePath, grid)
+    trimCache(gridCache, GRID_CACHE_LIMIT, [file.filePath])
     parsedGrid.value = grid
-    currentBlobUrl.value = getBlobUrl(file.filePath, blob)
-    currentFrameLabel.value = parsePtime(file.ptime).format('YYYY-MM-DD HH:mm')
-    logFy4bFrame(file, grid, 'network', blob)
+    logFy4bFrame(file, grid, 'network')
     prefetchNeighbors(index)
   } catch (error) {
     if (serial !== imageSerial) return
     console.error('[新能源] FY-4B 灰度图解析失败', error)
     parsedGrid.value = null
-    currentBlobUrl.value = ''
     errorMessage.value = '卫星灰度图解析失败'
   } finally {
     if (serial === imageSerial) imageLoading.value = false
   }
 }
 
-/** 下载当前时次的 FY-4B 灰度原图 */
-function downloadRawImage() {
-  if (!currentBlobUrl.value) return
-  const file = fy4bFiles.value[tickIndex.value]
-  const name = file ? file.filePath.replace(/\.png$/i, '') + '.png' : 'fy4b.png'
-  const link = document.createElement('a')
-  link.href = currentBlobUrl.value
-  link.download = name
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-}
-
-/** 把当前地图渲染结果导出成 PNG（地图各图层合成一张图） */
-async function exportMapImage() {
-  if (exporting.value) return
-  exporting.value = true
-  try {
-    const dataUrl = await mapRef.value?.exportImage()
-    if (!dataUrl) {
-      ElMessage.warning('地图尚未就绪，请稍后再试')
-      return
-    }
-    const label = currentFrameLabel.value || dayjs().format('YYYYMMDD_HHmm')
-    const link = document.createElement('a')
-    link.href = dataUrl
-    link.download = `辐射分布图_${label.replace(/[-: ]/g, '')}.png`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-  } catch (error) {
-    console.error('[新能源] 地图导出失败', error)
-    ElMessage.error('导出失败：地图包含跨域图层，浏览器禁止导出')
-  } finally {
-    exporting.value = false
-  }
-}
-
+/** 切时次：预报产品按文件 key 取图，FY-4B 按下标取帧，站点按时次取观测 */
 async function selectTick(index: number, fromPlay = false) {
   if (!fromPlay) stopPlay()
   const target = Math.min(Math.max(0, index), ticks.value.length - 1)
@@ -962,45 +818,9 @@ const hasNextTick = computed(() => ticks.value.some((tick, index) => index > tic
 
 /* ---------- 预报产品（欧洲EC / SCMOC 总云） ---------- */
 
-/** 切日期胶囊：时间轴只显示该天的时次，落在该天离当前时刻最近的一格 */
-function selectForecastDay(key: string) {
-  const product = activeForecast.value
-  if (!product || product.selectedDay.value === key) return
-  product.selectedDay.value = key
-  // 该天没有时次时不保留上一天的格点，否则地图会停在前一天的数据上造成误读
-  if (!product.ticks.value.some((tick) => !tick.disabled)) {
-    product.grid.value = null
-    return
-  }
-  void selectTick(product.nearestTickIndex(key))
-}
-
-/** 日期胶囊的完整日期，给原生 title 用 */
+/** 日期文案（key 为 yyyyMMdd），空数据提示里说明是哪一天没有时次 */
 function formatForecastDayTitle(key: string) {
   return dayjs(key.slice(0, 4) + '-' + key.slice(4, 6) + '-' + key.slice(6, 8)).format('YYYY年M月D日')
-}
-
-/** 预报产品的日期框取值（胶囊 key 是 yyyyMMdd，原生 date 要 yyyy-MM-dd） */
-const forecastDateInputValue = computed(() => {
-  const key = activeForecast.value?.selectedDay.value ?? ''
-  return key.length === 8 ? `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}` : ''
-})
-
-/** 预报产品的日期框可选范围：整个预报窗口 */
-const forecastDateRange = computed(() => {
-  const days = activeForecast.value?.dayOptions.value ?? []
-  const toInput = (key: string) => `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}`
-  return {
-    min: days.length ? toInput(days[0].key) : '',
-    max: days.length ? toInput(days[days.length - 1].key) : '',
-  }
-})
-
-/** 预报产品的日期框：允许直接跳到窗口内任意一天 */
-function onForecastDatePick(event: Event) {
-  const value = (event.target as HTMLInputElement).value
-  if (!value) return
-  selectForecastDay(value.replace(/-/g, ''))
 }
 
 /** 默认落点：离当前时刻最近的那一天 + 该天离当前时刻最近的时次 */
@@ -1130,6 +950,7 @@ async function loadStationAt(index: number) {
     const list = Array.isArray(res?.DS) ? res.DS : []
     if (serial !== stationSerial) return
     stationCache.set(ptime, list)
+    trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
     stationPoints.value = toStationPoints(list)
     // 该时次可能还没有观测值（接口返回空数组）：补一次站点位置，地图上仍有标记点
     if (!stationPoints.value.length) {
@@ -1198,6 +1019,7 @@ async function warmStationMeta() {
       const res = await getStaRadiationByTime({ ptime, adminCode: HUZHOU_ADMIN_CODE })
       const list = Array.isArray(res?.DS) ? res.DS : []
       stationCache.set(ptime, list)
+      trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
       if (list.length) {
         list.forEach(rememberStation)
         return
@@ -1245,32 +1067,6 @@ async function onFactorChange(payload: { group: string; key: string; name: strin
   stationPoints.value = []
 }
 
-/** 切日期（dateKey 为 YYYY-MM-DD）：重新拉当前要素当天的时次列表 */
-function selectDay(dateKey: string) {
-  if (dateKey === selectedDate.value) return
-  stopPlay()
-  autoSwitchedFrom.value = ''
-  selectedDate.value = dateKey
-  tickIndex.value = 0
-  if (isStation.value) {
-    stationTimes.value = []
-    stationPoints.value = []
-    void loadStationTimeList()
-    return
-  }
-  fy4bFiles.value = []
-  parsedGrid.value = null
-  errorMessage.value = ''
-  void loadFy4bFileList()
-}
-
-/** 原生日期框：允许跳出「最近 7 天」胶囊，直接查更早的历史日期 */
-function onDatePick(event: Event) {
-  const value = (event.target as HTMLInputElement).value
-  if (!value) return
-  selectDay(value)
-}
-
 onMounted(() => {
   // 左侧面板默认选中 FY-4B 辐射，进页面即加载真实卫星数据；其它要素按各自数据源初始化
   const product = activeForecast.value
@@ -1297,8 +1093,6 @@ onBeforeUnmount(() => {
   stopPlay()
   bodyObserver?.disconnect()
   bodyObserver = null
-  // 注意：blob URL 不在这里回收，否则关闭弹窗后下载/预览会失效；
-  // 页面卸载时浏览器会自行释放这些对象地址
 })
 </script>
 
@@ -1675,7 +1469,6 @@ onBeforeUnmount(() => {
   color: #eaf6ff;
   font-size: clamp(0.7rem, 0.82vw, 0.95rem);
   font-weight: 700;
-  border-bottom: 1px solid rgba(160, 200, 235, 0.6);
 }
 
 .ne-legend-body {
@@ -1708,7 +1501,7 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-/* ---------- 底部：日期胶囊 + 时间轴（样式对齐强对流页面 MapStage / TimeAxis） ---------- */
+/* ---------- 底部：时间轴（样式对齐强对流页面 MapStage / TimeAxis） ---------- */
 .ne-bottom {
   position: absolute;
   left: 0;
@@ -1719,13 +1512,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: stretch;
   gap: 0.4rem;
-}
-
-.ne-bottom-tabs {
-  display: flex;
-  gap: 0.6rem;
-  /* 与强对流页面一致：按钮组贴地图左边缘对齐 */
-  padding-left: 0;
 }
 
 /* 欧洲EC 起报时间：蓝色胶囊，贴在日期胶囊右侧 */
@@ -1753,45 +1539,6 @@ onBeforeUnmount(() => {
   background:
     linear-gradient(180deg, rgba(226, 246, 255, 0.9) 0 28%, transparent 28%),
     rgba(255, 255, 255, 0.18);
-}
-
-/* 与 MapStage 的 .mini-tab 完全一致（同一套底图资源） */
-.mini-tab {
-  height: clamp(1.8rem, 2.4vh, 1.8rem);
-  min-width: 6.2rem;
-  padding: 0 0.75rem;
-  border: 1px solid rgba(31, 173, 255, 0.664);
-  border-radius: 0.25rem;
-  color: #dff8ff;
-  font-size: clamp(0.68rem, 0.7vw, 0.85rem);
-  font-weight: 500;
-  background-image: url('../assets/bottom-button.png');
-  background-size: 100% 100%;
-  background-repeat: no-repeat;
-  cursor: pointer;
-}
-
-.mini-tab.active {
-  color: #ffe343;
-  background-image: url('../assets/bottom-button_active.png');
-}
-
-/* 日期框：沿用日期胶囊的底图，把原生控件压成同高的扁条 */
-.ne-date-input {
-  width: clamp(7.2rem, 8vw, 8.6rem);
-  color-scheme: dark;
-  text-align: center;
-}
-
-.ne-date-input::-webkit-calendar-picker-indicator {
-  cursor: pointer;
-  filter: invert(1) brightness(1.6);
-  opacity: 0.75;
-}
-
-.ne-date-input:focus-visible {
-  outline: 1px solid rgba(111, 212, 255, 0.85);
-  outline-offset: 1px;
 }
 
 /* 与 TimeAxis 的 .time-axis 一致：整条时间轴贴底、半透明蓝底 + 顶部渐变描边 */
@@ -2015,77 +1762,5 @@ onBeforeUnmount(() => {
   display: block;
   color: inherit;
   white-space: nowrap;
-}
-/* 底部日期/工具按钮不可用时（如未选到 FY-4B 时次） */
-.mini-tab:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* FY-4B 灰度原图弹窗 */
-.ne-raw-title {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: #eaf6ff;
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-.ne-raw-time {
-  color: #7fd0ff;
-  font-size: 0.9rem;
-  font-weight: 500;
-}
-
-.ne-raw-body {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 12rem;
-  max-height: 68vh;
-  overflow: auto;
-  background: #06101e;
-}
-
-.ne-raw-image {
-  max-width: 100%;
-  height: auto;
-  display: block;
-  image-rendering: pixelated;
-}
-
-.ne-raw-empty {
-  color: #9bcaf5;
-  font-size: 0.9rem;
-  padding: 2rem;
-}
-</style>
-
-<style>
-/* el-dialog 用了 append-to-body，弹窗根节点在组件外，样式必须写在非 scoped 块 */
-.ne-raw-dialog.el-dialog {
-  background: linear-gradient(180deg, rgba(3, 44, 97, 0.98), rgba(0, 24, 65, 0.98));
-  border: 1px solid rgba(73, 184, 255, 0.55);
-  box-shadow: 0 0 2rem rgba(0, 120, 255, 0.35);
-}
-
-.ne-raw-dialog .el-dialog__header {
-  padding: 0.85rem 1rem 0.6rem;
-  margin: 0;
-  border-bottom: 1px solid rgba(81, 174, 255, 0.3);
-}
-
-.ne-raw-dialog .el-dialog__body {
-  padding: 0.8rem 1rem;
-}
-
-.ne-raw-dialog .el-dialog__footer {
-  padding: 0.6rem 1rem 0.9rem;
-  text-align: right;
-}
-
-.ne-raw-dialog .el-dialog__headerbtn .el-dialog__close {
-  color: #9bcaf5;
 }
 </style>

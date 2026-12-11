@@ -3,6 +3,11 @@ import type { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig, Axi
 import { ElMessage } from 'element-plus'
 import { clearAuthCookie, isAuthExpiredCode } from '@/utils/authCookie'
 import { redirectToLogin } from '@/utils/authRoute'
+import {
+  backoffDelay,
+  createAuthExpirySingleFlight,
+  createInFlightDedupe,
+} from '@/utils/asyncUtils'
 
 /** 后端响应通用结构 */
 export interface ApiResponse<T = any> {
@@ -24,6 +29,37 @@ const service: AxiosInstance = axios.create({
   // 显式开启凭证携带，避免将来 baseURL 改成跨域地址时 Cookie 丢失。
   withCredentials: true,
 })
+
+/** 相同 GET（method+url+params+data）在飞时复用同一个 Promise，避免重复请求 */
+const getDedupe = createInFlightDedupe<ApiResponse<any>>()
+function dedupeKey(config: RequestConfig): string {
+  return [
+    (config.method || 'GET').toUpperCase(),
+    config.url || '',
+    JSON.stringify(config.params ?? null),
+    JSON.stringify(config.data ?? null),
+  ].join('|')
+}
+
+/**
+ * 401 爆发去重：同一轮过期只弹一次提示、只清一次登录态/跳一次登录页，
+ * 其余并发过期请求静默拒绝（与签名客户端同一 helper 形态）。
+ */
+const onAuthExpired = createAuthExpirySingleFlight((message: string) => {
+  ElMessage.error(message)
+  localStorage.removeItem('token')
+  localStorage.removeItem('refreshToken')
+  localStorage.removeItem('userInfo')
+  localStorage.removeItem('permissions')
+  // 后端鉴权走 Cookie，只清 localStorage 不够：过期 Cookie 会一直带上形成死循环
+  clearAuthCookie()
+  redirectToLogin()
+})
+
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  /** 幂等 GET 已重试次数（最多 1 次） */
+  _retryCount?: number
+}
 
 // ──────── 请求拦截器 ────────
 service.interceptors.request.use(
@@ -52,14 +88,7 @@ service.interceptors.response.use(
 
     // 登录过期 / 凭证失效：401 / -2002（已失效）/ -2003（已过期）
     if (isAuthExpiredCode(code)) {
-      localStorage.removeItem('token')
-      localStorage.removeItem('refreshToken')
-      localStorage.removeItem('userInfo')
-      localStorage.removeItem('permissions')
-      // 后端鉴权走 Cookie，只清 localStorage 不够：过期 Cookie 会一直带上形成死循环
-      clearAuthCookie()
-      ElMessage.error(returnMessage || '登录已过期，请重新登录')
-      redirectToLogin()
+      onAuthExpired(returnMessage || '登录已过期，请重新登录')
       return Promise.reject(new Error(returnMessage || '未授权'))
     }
 
@@ -67,7 +96,20 @@ service.interceptors.response.use(
     return Promise.reject(new Error(returnMessage || '请求失败'))
   },
   (error) => {
-    const silent = Boolean(error.config?.skipErrorHandler)
+    const config = error.config as RetryableRequestConfig | undefined
+    const silent = Boolean((config as RequestConfig | undefined)?.skipErrorHandler)
+    // 主动取消的请求不重试、不弹错（signal 由调用方透传，axios 原生支持）
+    const canceled = error.code === 'ERR_CANCELED' || Boolean(config?.signal?.aborted)
+    const method = (config?.method || '').toUpperCase()
+    const status = error.response?.status as number | undefined
+    const retryable = !error.response || (status !== undefined && status >= 500)
+    const attempts = config?._retryCount || 0
+
+    if (config && method === 'GET' && attempts < 1 && !canceled && retryable) {
+      config._retryCount = attempts + 1
+      return backoffDelay(attempts).then(() => service(config))
+    }
+    if (canceled) return Promise.reject(error)
     const msg = error.response?.data?.returnMessage || error.returnMessage || '网络异常'
     if (!silent) ElMessage.error(msg)
     return Promise.reject(error)
@@ -76,6 +118,9 @@ service.interceptors.response.use(
 
 // ──────── 通用请求方法 ────────
 function request<T = any>(config: RequestConfig): Promise<ApiResponse<T>> {
+  if ((config.method || '').toUpperCase() === 'GET') {
+    return getDedupe.run(dedupeKey(config), () => service(config) as unknown as Promise<ApiResponse<T>>)
+  }
   return service(config) as unknown as Promise<ApiResponse<T>>
 }
 

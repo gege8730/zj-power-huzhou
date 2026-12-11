@@ -140,7 +140,23 @@ const electricLineTimeClass = computed(() => getLayerTimeRowClass(hasRadarTime.v
 const lightningTimeClass = computed(() => getLayerTimeRowClass((hasRadarTime.value ? 1 : 0) + (hasElectricLineTime.value ? 1 : 0)))
 
 const isElectricLineItem = (name: string) => layerStore.resolveToolbarKey(name) === 'line'
-const isDisabledItem = (_name: string) => false
+
+/**
+ * 真实的禁用判定：
+ * - 无法识别的工具名与「台风路径」（纯外链跳转）不受限制；
+ * - 正在加载中的工具禁用，避免重复点击导致并发请求叠加（对应 radarLoading / lightningLoading /
+ *   electricLineLoading 三个状态）；加载结束后自动恢复。
+ * 刻意不按 productMode 禁用雷达/地闪/输电线路：它们是独立叠加的实时图层，与底图预报/实况模式无关，
+ * 按模式禁用会误伤当前可用的工具。
+ */
+const isDisabledItem = (name: string) => {
+  const key = layerStore.resolveToolbarKey(name)
+  if (!key || key === 'typhoon') return false
+  if (key === 'radar') return layerStore.radarLoading
+  if (key === 'lightning') return layerStore.lightningLoading
+  if (key === 'line') return layerStore.electricLineLoading
+  return false
+}
 
 function getLayerTimeRowClass(rowIndex: number) {
   return `layer-time-row-${Math.min(rowIndex, 2)}`
@@ -164,7 +180,8 @@ const handleToolMouseLeave = (name: string) => {
    position: relative 只为让 z-index 继续生效（不脱离 flex 流）。 */
 .layer-toolbar {
   position: relative;
-  width: clamp(8.8rem, 10.6vw, 11rem);
+  /* 与上方图层控制组同宽（宽度变量由 MapStage 的 .left-stack 提供），左右边缘才能对齐 */
+  width: var(--left-stack-width, clamp(8.5rem, 10.7vw, 10.2rem));
   flex: 0 0 auto;
   z-index: 60;
   pointer-events: auto;
@@ -193,7 +210,6 @@ const handleToolMouseLeave = (name: string) => {
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem;
-  padding-left: clamp(0.1rem, 0.16vw, 0.18rem);
 }
 
 .layer-fn-title {

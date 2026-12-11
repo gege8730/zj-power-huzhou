@@ -32,6 +32,22 @@ import {
 import { useMapStore } from "./mapStore";
 import type { LayerGroup as DashboardLayerGroup } from "@/types/dashboard";
 
+/** 高频 pointermove 合并：同一动画帧内只保留最后一次坐标做一次命中测试 */
+const scheduleHitTest = (() => {
+  let frame = 0;
+  let pending: (() => void) | null = null;
+  const flush = () => {
+    frame = 0;
+    const task = pending;
+    pending = null;
+    task?.();
+  };
+  return (task: () => void) => {
+    pending = task;
+    if (!frame) frame = requestAnimationFrame(flush);
+  };
+})();
+
 /** 控件分组标识 */
 export type MapControlGroupKey =
   | "autoStation"
@@ -1285,27 +1301,34 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
 
     lightningPointerMoveKey = map.on("pointermove", (event: any) => {
       if (!lightningLayer || !lightningTooltipOverlay) return;
-      const feature = map.forEachFeatureAtPixel(
-        event.pixel,
-        (candidate: any) => candidate,
-        {
-          hitTolerance: 8,
-          layerFilter: (layer: any) => layer === lightningLayer,
-        },
-      ) as any;
+      const pixel = event.pixel;
+      const coordinate = event.coordinate;
+      // 同帧多次 pointermove 只做一次命中测试，避免逐事件扫描全部地闪点
+      scheduleHitTest(() => {
+        const activeMap = getOpenLayersMap();
+        if (!activeMap || !lightningLayer || !lightningTooltipOverlay) return;
+        const feature = activeMap.forEachFeatureAtPixel(
+          pixel,
+          (candidate: any) => candidate,
+          {
+            hitTolerance: 8,
+            layerFilter: (layer: any) => layer === lightningLayer,
+          },
+        ) as any;
 
-      const overlayElement = lightningTooltipOverlay.getElement() as
-        | HTMLElement
-        | undefined;
-      if (!feature || feature.get("featureType") !== "lightning" || !overlayElement) {
-        hideLightningTooltip();
-        return;
-      }
+        const overlayElement = lightningTooltipOverlay.getElement() as
+          | HTMLElement
+          | undefined;
+        if (!feature || feature.get("featureType") !== "lightning" || !overlayElement) {
+          hideLightningTooltip();
+          return;
+        }
 
-      overlayElement.innerHTML = getLightningTooltipHtml(feature);
-      overlayElement.style.display = "block";
-      lightningTooltipOverlay.setPosition(event.coordinate);
-      map.getTargetElement().style.cursor = "pointer";
+        overlayElement.innerHTML = getLightningTooltipHtml(feature);
+        overlayElement.style.display = "block";
+        lightningTooltipOverlay.setPosition(coordinate);
+        activeMap.getTargetElement().style.cursor = "pointer";
+      });
     });
   }
 

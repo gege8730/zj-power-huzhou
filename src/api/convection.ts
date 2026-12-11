@@ -1,7 +1,8 @@
 import { download, get } from './request'
 
-/** 调试：统一打印 SCMOC 接口的请求参数与返回结果 */
+/** 调试：统一打印 SCMOC 接口的请求参数与返回结果（仅开发环境，生产静默） */
 function logScmocResponse(name: string, params: object, result: unknown) {
+  if (!import.meta.env.DEV) return
   console.groupCollapsed(`[SCMOC接口返回] ${name}`)
   console.log('请求参数:', params)
   console.log('返回结果:', result)

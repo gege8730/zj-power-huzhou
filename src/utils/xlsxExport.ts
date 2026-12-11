@@ -120,18 +120,40 @@ function buildContentTypesXml(sheets: XlsxSheet[]): string {
 
 const ROOT_RELS_XML = `${XML_HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`
 
-/** 用最小 XLSX 结构（无需第三方 Excel 库）打包并触发浏览器下载 */
-export function downloadXlsx({ fileName, sheets }: XlsxExportOptions): void {
-  const files: Record<string, Uint8Array> = {
-    '[Content_Types].xml': strToU8(buildContentTypesXml(sheets)),
-    '_rels/.rels': strToU8(ROOT_RELS_XML),
-    'xl/workbook.xml': strToU8(buildWorkbookXml(sheets)),
-    'xl/_rels/workbook.xml.rels': strToU8(buildWorkbookRelsXml(sheets)),
-    'xl/styles.xml': strToU8(STYLES_XML),
+/** 让出主线程一帧，避免长任务卡住 UI（导出时按钮 spinner 才能正常旋转） */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/**
+ * 用最小 XLSX 结构（无需第三方 Excel 库）打包并触发浏览器下载。
+ *
+ * 异步设计：逐个构建各 XML part，每构建一个就 yield 一帧，最后才同步 zipSync，
+ * 避免一次性在主线程构建所有工作表 + 压缩造成长任务卡顿。
+ *
+ * ⚠️ 调用方契约（如 QueryPivot 导出按钮）：本函数返回 Promise，调用方应
+ * `await downloadXlsx(...)`，并在等待期间维护一个 `exporting` 加载态（按钮 spinner /
+ * 全屏 loading），finally 中复位；不要在未 await 的情况下立刻弹出成功提示。
+ * 未来若改用 Worker（fflate ?worker）压缩，本函数签名无需变化。
+ */
+export async function downloadXlsx({ fileName, sheets }: XlsxExportOptions): Promise<void> {
+  const files: Record<string, Uint8Array> = {}
+
+  files['[Content_Types].xml'] = strToU8(buildContentTypesXml(sheets))
+  await yieldToEventLoop()
+  files['_rels/.rels'] = strToU8(ROOT_RELS_XML)
+  await yieldToEventLoop()
+  files['xl/workbook.xml'] = strToU8(buildWorkbookXml(sheets))
+  await yieldToEventLoop()
+  files['xl/_rels/workbook.xml.rels'] = strToU8(buildWorkbookRelsXml(sheets))
+  await yieldToEventLoop()
+  files['xl/styles.xml'] = strToU8(STYLES_XML)
+  await yieldToEventLoop()
+
+  for (let index = 0; index < sheets.length; index++) {
+    files[`xl/worksheets/sheet${index + 1}.xml`] = strToU8(buildSheetXml(sheets[index]))
+    await yieldToEventLoop()
   }
-  sheets.forEach((sheet, index) => {
-    files[`xl/worksheets/sheet${index + 1}.xml`] = strToU8(buildSheetXml(sheet))
-  })
 
   const zipped = zipSync(files, { level: 6 })
   const blob = new Blob([zipped as unknown as BlobPart], {

@@ -1,5 +1,8 @@
 :root {
-  font-family: Avenir,Helvetica,Arial,sans-serif,Microsoft YaHei;
+  /* 全站统一微软雅黑：中文、数字、英文都走同一套字形，避免混排时字重/字形不一致 */
+  font-family: 'Microsoft YaHei', '微软雅黑', 'PingFang SC', 'Hiragino Sans GB', Arial, sans-serif;
+  /* Element Plus 组件（弹窗 / 消息 / 表单）同样跟随，保持整站字体统一 */
+  --el-font-family: 'Microsoft YaHei', '微软雅黑', 'PingFang SC', 'Hiragino Sans GB', Arial, sans-serif;
   color: #fff;
   background: #061426;
   font-size: clamp(12px, 0.833vw, 18px);
@@ -21,7 +24,7 @@
   --edge-bottom: clamp(0.9rem, 2.2vh, 1.7rem);
   --layout-gap: clamp(0.8rem, 1.4vw, 1.7rem);
   --side-w: clamp(22rem, 22.8vw, 30rem);
-  --panel-gap: clamp(0.8rem, 1.8vh, 1.3rem);
+  --panel-gap: 0;
   --layout-transition: 0.42s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 

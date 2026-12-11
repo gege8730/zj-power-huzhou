@@ -57,7 +57,7 @@
 import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { loginApi } from '@/api/auth'
+import { getPasswordPolicy, loginApi, wasPasswordPolicyFetchFailed } from '@/api/auth'
 import { useUserStore } from '@/store'
 import bgImage from '@/assets/login/login-bg.png'
 
@@ -124,6 +124,13 @@ async function handleLogin() {
 
   loading.value = true
   try {
+    // 先确认密码传输策略：网络失败时 auth.ts 会重试一次再降级明文，
+    // 这里针对「策略获取失败」给出明确预警，与「服务端明确关闭 RSA」区分开。
+    await getPasswordPolicy()
+    if (wasPasswordPolicyFetchFailed()) {
+      ElMessage.warning('安全传输策略获取失败，已使用明文方式登录，请确认当前网络安全')
+    }
+
     const result = await loginApi({ username: account, password: pwd })
 
     if (!result.token) {

@@ -340,6 +340,12 @@ function maskRadarForecastEchoValues(values: Float32Array) {
  */
 const LIGHTNING_LIVE_WINDOW_HOURS = 24
 
+/**
+ * 当前时次没有网格时向前/向后回溯找有数据的时次的最大尝试次数。
+ * 日最高/日最小这类按天生成的产品，最新一天的文件经常还没出，需要回退到前一天。
+ */
+const NEAREST_FRAME_LOOKUP_LIMIT = 8
+
 /** ptime（yyyyMMddHHmmss）转时间轴标签，filePath 保留原始 ptime 作为落点查询的键 */
 function toLightningTimelineLabel(ptime: string) {
   const time = dayjs(
@@ -656,6 +662,16 @@ export const useMapStore = defineStore('map', () => {
 
   /** 色标原始数据缓存：接口按 category 获取，切换子要素时再按 alias 匹配 */
   const colorConfigCache = ref<Record<string, SebiaoConfigItem[]>>({})
+  /**
+   * 渲染网格缓存：key 与图片缓存一致（产品图用 prodCode_ptime_filePath，
+   * 常规网格用 productMode_factor_option_timeFile）。缓存的是已降采样、已按
+   * 要素归一化的 markRaw 网格，命中时无需重新 parse PNG / 下载 / 四舍五入。
+   */
+  const parsedGridCache = ref<Record<string, any>>({})
+  /** canRefresh 的旧网格保留提示：本帧仍在用上一帧网格，数据正在后台到达 */
+  const isGridStale = ref(false)
+  /** 本轮要素/时次是否已经完成过一次取数；未完成前不显示「暂无数据」，避免冷启动闪一下空状态 */
+  const hasLoadedOnce = ref(false)
   let mapDataRequestSerial = 0
   let colorConfigRequestSerial = 0
 
@@ -684,9 +700,18 @@ export const useMapStore = defineStore('map', () => {
   function setScene(next: DashboardScene) {
     if (scene.value === next) return
 
+    // 先记下切换前的状态，后面按 key 精确失效缓存时要用到
+    const leavingConvection = scene.value === 'convection'
+    const oldMode = productMode.value
+    const oldOption = currentOption.value
+    const oldFactorIndex = Number(currentSelection.value.split('-')[0])
+    const oldFactor = factors.value[oldFactorIndex]
+    const oldScmocPrefix = oldFactor?.scmocProdCode?.[currentOptionIndex.value] || ''
+    const oldGrbPrefix = oldFactor?.grbProdCode?.[currentOptionIndex.value] || ''
+
     // 离开强对流时记住当前选中的要素/选项与实况-预报模式，回来时恢复，
     // 否则每次去首页或数据查询再回来，强对流都会跳回「风险·综合·实况」那一屏
-    if (scene.value === 'convection' && next !== 'convection') {
+    if (leavingConvection) {
       convectionViewSnapshot.value = {
         selection: currentSelection.value,
         productMode: productMode.value,
@@ -720,16 +745,24 @@ export const useMapStore = defineStore('map', () => {
         }
       }
     }
-    convectionProductFiles.value = {}
-    convectionProductImageCache.value = {}
-    grbProductFiles.value = {}
-    grbProductImageCache.value = {}
-    radarFrames.value = {}
-    radarImageCache.value = {}
-    radarForecastFrames.value = {}
-    radarForecastImageCache.value = {}
+    // 按 key 失效：只清理离开前可见数据源对应的缓存，其他场景/要素/时次的解析结果继续复用。
+    // 缓存键都是 prodCode_ptime_filePath / productMode_factor_option_timeFile 这类内容地址，
+    // 保留下来的键与当前显示无关，不会造成错帧。
+    const stalePrefixes = [oldScmocPrefix, oldGrbPrefix, `${oldMode}_${oldFactor?.type || ''}_${oldOption}_`]
+      .filter((prefix) => !!prefix)
+    pruneRecordByPrefix(convectionProductImageCache.value, oldScmocPrefix ? [oldScmocPrefix] : [])
+    pruneRecordByPrefix(grbProductImageCache.value, oldGrbPrefix ? [oldGrbPrefix] : [])
+    // 雷达帧键是 ptime（强对流场景专属），离开时整体失效；留在缓存里的普通网格不动
+    if (leavingConvection) {
+      radarImageCache.value = {}
+      radarForecastImageCache.value = {}
+    }
+    clearParsedGridCache(stalePrefixes)
     releaseRadarImageUrl()
-    clearCache()
+    convectionProductFiles.value = {}
+    grbProductFiles.value = {}
+    radarFrames.value = {}
+    radarForecastFrames.value = {}
   }
 
   async function setFactorOption(factorIndex: number, optionIndex: number) {
@@ -775,6 +808,10 @@ export const useMapStore = defineStore('map', () => {
   function setProductMode(mode: ProductMode) {
     if (productMode.value === mode) return
 
+    const oldMode = productMode.value
+    const oldOption = currentOption.value
+    const oldFactor = factors.value[Number(currentSelection.value.split('-')[0])]
+
     mapDataRequestSerial++
     colorConfigRequestSerial++
     productMode.value = mode
@@ -789,7 +826,9 @@ export const useMapStore = defineStore('map', () => {
     mapRenderData.value.colorConfig = null
     mapRenderData.value.loading = false
     mapRenderData.value.error = null
-    clearCache()
+    // 只失效旧模式+旧要素/选项对应的帧键，其余模式/要素的缓存继续复用
+    const stalePrefixes = [oldFactor ? `${oldMode}_${oldFactor.type}_${oldOption}_` : ''].filter(Boolean)
+    clearCache(stalePrefixes)
     // 强对流场景在实况/预报之间切换时，用同一份短临告警数据重建时间轴
     if (isConvectionMode.value) rebuildConvectionData()
   }
@@ -862,74 +901,330 @@ export const useMapStore = defineStore('map', () => {
     })
   }
 
-  /**
-   * 手动刷新地图数据
-   */
-  async function refreshMapData() {
-    const requestSerial = ++mapDataRequestSerial
-    const requestProductMode = productMode.value
-    const requestSelection = currentSelection.value
-    const factor = currentFactor.value
-    const currentTimeFile = timeline.value.currentLabel.filePath
-    if (isConvectionImageProduct.value) {
-      const file = convectionProductFiles.value[currentTimeFile]
-      if (!file) {
-        // 要素预报的逐小时刻度上有空档（服务端只有 3 小时产品），渲染空图即可；
-        // 色标不清空，避免来回切换时右侧图例闪没
-        if (isEmptyScmocHourKey(currentTimeFile)) {
-          mapRenderData.value.gridData = null
-          mapRenderData.value.convectionData = null
-          mapRenderData.value.error = null
-          return
-        }
+  interface RefreshContext {
+    requestSerial: number
+    requestProductMode: ProductMode
+    requestSelection: string
+    currentTimeFile: string
+  }
+
+  const makeRefreshContext = (): RefreshContext => ({
+    requestSerial: ++mapDataRequestSerial,
+    requestProductMode: productMode.value,
+    requestSelection: currentSelection.value,
+    currentTimeFile: timeline.value.currentLabel.filePath,
+  })
+
+  /** 断言本次异步结果仍然对应当前用户选择，防止切要素/切时次后旧响应覆盖新画面 */
+  const isCurrentRefresh = (ctx: RefreshContext, checkTime = true) =>
+    ctx.requestSerial === mapDataRequestSerial
+    && ctx.requestProductMode === productMode.value
+    && ctx.requestSelection === currentSelection.value
+    && (!checkTime || ctx.currentTimeFile === timeline.value.currentLabel.filePath)
+
+  /** 已解析并降采样好的渲染网格：命中时不再走 blob 下载 + PNG 解析 + 降采样 */
+  const getCachedGrid = async (cacheKey: string, build: () => any | Promise<any>) => {
+    const cached = parsedGridCache.value[cacheKey]
+    if (cached) return cached
+    const grid = await build()
+    if (grid) parsedGridCache.value[cacheKey] = grid
+    return grid
+  }
+
+  /** 标记本帧仍在显示上一帧网格，供 MapStage 显示「更新中…」轻提示 */
+  const markStaleGrid = (keepOld: boolean, forceLoading = false) => {
+    isGridStale.value = keepOld
+    mapRenderData.value.loading = forceLoading || !keepOld
+  }
+
+  /** SCMOC 强对流产品图（暴雨/大风要素预报，可能需分级色标） */
+  async function refreshScmocProduct(ctx: RefreshContext, file: ScmocGridFile, currentTimeFile: string) {
+    if (!file) {
+      if (isEmptyScmocHourKey(currentTimeFile)) {
         mapRenderData.value.gridData = null
-        mapRenderData.value.error = '当前强对流产品时次不存在'
+        mapRenderData.value.convectionData = null
+        mapRenderData.value.error = null
         return
       }
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = '当前强对流产品时次不存在'
+      return
+    }
 
-      mapRenderData.value.loading = !mapRenderData.value.gridData
-      mapRenderData.value.error = null
-      mapRenderData.value.convectionData = null
-      // 逐帧播放时保留上一帧的网格，等新数据到手再替换，避免中间插入一帧空白（闪屏）
-      // 暴雨/大风的要素预报要套实况分级色标，先不写两色占位，等分级色标拿到再一起渲染
-      const useGradedColor = SCMOC_GRADED_PROD_CODES.has(file.prodCode)
-      if (!useGradedColor) {
-        mapRenderData.value.colorConfig = getScmocColorConfig(file.prodCode)
-      }
+    markStaleGrid(!!mapRenderData.value.gridData)
+    mapRenderData.value.error = null
+    mapRenderData.value.convectionData = null
+    const useGradedColor = SCMOC_GRADED_PROD_CODES.has(file.prodCode)
+    if (!useGradedColor) mapRenderData.value.colorConfig = getScmocColorConfig(file.prodCode)
 
-      try {
-        const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
-        // 分级色标与产品图并行拉取，避免串行等待
-        const [blob, gradedConfig] = await Promise.all([
-          convectionProductImageCache.value[imageCacheKey]
-            || downloadScmocGridFile({ ptime: file.ptime, filePath: file.filePath }),
-          useGradedColor ? loadScmocGradedColorConfig(file.prodCode) : Promise.resolve(null),
-        ])
+    try {
+      const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
+      const cachedGrid = parsedGridCache.value[imageCacheKey]
+      // 色标与产品图并行拉取；命中已解析网格时不再下载 PNG
+      const [blob, gradedConfig] = await Promise.all([
+        cachedGrid ? null : (convectionProductImageCache.value[imageCacheKey]
+          || downloadScmocGridFile({ ptime: file.ptime, filePath: file.filePath })),
+        useGradedColor ? loadScmocGradedColorConfig(file.prodCode) : Promise.resolve(null),
+      ])
+      if (!isCurrentRefresh(ctx)) return
+      convectionProductImageCache.value[imageCacheKey] = blob || convectionProductImageCache.value[imageCacheKey]
+      if (!isCurrentRefresh(ctx)) return
+      mapRenderData.value.colorConfig = gradedConfig || getScmocColorConfig(file.prodCode)
+      mapRenderData.value.gridData = cachedGrid || await getCachedGrid(imageCacheKey, async () => {
+        if (!blob) return null
         const grid = await parseScmocPngData(blob)
-        if (
-          requestSerial !== mapDataRequestSerial
-          || requestProductMode !== productMode.value
-          || requestSelection !== currentSelection.value
-          || currentTimeFile !== timeline.value.currentLabel.filePath
-        ) {
-          return
+        return grid ? buildRenderGrid(file.filePath, grid.meta, grid.values) : null
+      })
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+    } catch (imageError: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = imageError.message || '强对流产品数据解析失败'
+      console.error('Failed to load convection product png:', imageError)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
+  }
+
+  /** 雷达实况：渲染为图片图层，blob URL 命中时无需重复下载 */
+  async function refreshRadarLive(ctx: RefreshContext, frame: ConvectionRadarFrame | undefined) {
+    mapRenderData.value.gridData = null
+    mapRenderData.value.convectionData = null
+    mapRenderData.value.colorConfig = null
+    isGridStale.value = false
+    if (!frame) {
+      releaseRadarImageUrl()
+      mapRenderData.value.error = null
+      return
+    }
+    markStaleGrid(!!mapRenderData.value.radarImageUrl)
+    mapRenderData.value.error = null
+    try {
+      // filePath 必须传 FileName（纯文件名），传 Url（MAX/xxx.png）会 404
+      const blob = radarImageCache.value[frame.fileName]
+        || await downloadRadarFile({ filePath: frame.fileName })
+      if (!isCurrentRefresh(ctx, false)) return
+      radarImageCache.value[frame.fileName] = blob
+      const nextImageUrl = URL.createObjectURL(blob)
+      const previousImageUrl = mapRenderData.value.radarImageUrl
+      mapRenderData.value.radarImageUrl = nextImageUrl
+      if (previousImageUrl) URL.revokeObjectURL(previousImageUrl)
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+    } catch (radarError: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      releaseRadarImageUrl()
+      mapRenderData.value.error = radarError?.response?.data?.returnMessage
+        || radarError?.message
+        || '雷达实况数据加载失败'
+      console.error('Failed to load radar png:', radarError)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
+  }
+
+  /** 雷达外推灰度图：已解析网格 + blob 双缓存 */
+  async function refreshRadarForecast(ctx: RefreshContext, frame: ConvectionRadarForecastFrame | undefined) {
+    mapRenderData.value.convectionData = null
+    if (!frame) {
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = '当前雷达外推时次不存在'
+      return
+    }
+    markStaleGrid(!!mapRenderData.value.gridData)
+    mapRenderData.value.error = null
+    mapRenderData.value.colorConfig = getRadarForecastColorConfig()
+
+    try {
+      const imageCacheKey = `${frame.ptime}_${frame.filePath}`
+      const cachedGrid = parsedGridCache.value[imageCacheKey]
+      const blob = cachedGrid ? null : (radarForecastImageCache.value[imageCacheKey]
+        || await downloadRadarForecastFile({ filePath: frame.filePath, ptime: frame.ptime }))
+      if (!isCurrentRefresh(ctx)) return
+      radarForecastImageCache.value[imageCacheKey] = blob || radarForecastImageCache.value[imageCacheKey]
+      mapRenderData.value.gridData = cachedGrid || await getCachedGrid(imageCacheKey, async () => {
+        if (!blob) return null
+        const grid = await parseScmocPngData(blob)
+        return grid ? buildRenderGrid(frame.filePath, grid.meta, maskRadarForecastEchoValues(grid.values)) : null
+      })
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+    } catch (forecastError: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = forecastError?.response?.data?.returnMessage
+        || forecastError?.message
+        || '雷达外推数据解析失败'
+      console.error('Failed to load radar forecast png:', forecastError)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
+  }
+
+  /** GRB_BJT_PLUS 实况产品：已解析网格 + blob + 色标缓存 */
+  async function refreshGrbProduct(ctx: RefreshContext, file: GrbGridFile | undefined) {
+    if (!file) {
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = '当前实况产品时次不存在'
+      return
+    }
+    markStaleGrid(!!mapRenderData.value.gridData)
+    mapRenderData.value.error = null
+    mapRenderData.value.convectionData = null
+
+    try {
+      const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
+      const cachedGrid = parsedGridCache.value[imageCacheKey]
+      const blob = cachedGrid ? null : (grbProductImageCache.value[imageCacheKey]
+        || await downloadGrbGridFile({ ptime: file.ptime, filePath: file.filePath }))
+      if (!isCurrentRefresh(ctx)) return
+      grbProductImageCache.value[imageCacheKey] = blob || grbProductImageCache.value[imageCacheKey]
+      const config = cachedGrid ? mapRenderData.value.colorConfig : await loadCurrentColorConfig()
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.colorConfig = config || mapRenderData.value.colorConfig
+      mapRenderData.value.gridData = cachedGrid || await getCachedGrid(imageCacheKey, async () => {
+        if (!blob) return null
+        const grid = await parseScmocPngData(blob)
+        return grid ? buildRenderGrid(file.filePath, grid.meta, grid.values) : null
+      })
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+    } catch (imageError: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = imageError.message || '实况产品数据解析失败'
+      console.error('Failed to load GRB product png:', imageError)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
+  }
+
+  /** 常规气象要素网格：key 缓存（原 dataCache）+ 已归一化结果缓存 */
+  /**
+   * 当前时次没有网格文件（接口 200 但 DS 为空 / filePath 为空）时，自动回退到前后最近一个
+   * 真正有数据的时次。否则会出现「自动站有数值、网格空白、中间还提示暂无数据」的误导画面。
+   * 回退成功后会同步时间轴索引与标签，保证标题、时间轴和画面是同一时次。
+   */
+  async function loadNearestAvailableGrid(ctx: RefreshContext, factor: FactorConfig) {
+    const direction = isForecastMode.value ? 1 : -1
+    const labels = timeline.value.labels
+    let index = timeline.value.currentIndex + direction
+    let attempts = 0
+
+    while (index >= 0 && index < labels.length && attempts < NEAREST_FRAME_LOOKUP_LIMIT) {
+      const label = labels[index]
+      index += direction
+      if (!label?.filePath) continue
+
+      const cacheKey = `${ctx.requestProductMode}_${factor.type}_${currentOption.value}_${label.filePath}`
+      let data = dataCache.value[cacheKey]
+      if (!data) {
+        attempts++
+        try {
+          data = await generateData(label.filePath)
+        } catch {
+          data = null
         }
-        convectionProductImageCache.value[imageCacheKey] = blob
-        // 色标接口取不到时退回两色配置，至少不会变成没有配色的空白图层
-        mapRenderData.value.colorConfig = gradedConfig
-          || getScmocColorConfig(file.prodCode)
-        mapRenderData.value.gridData = buildRenderGrid(file.filePath, grid.meta, grid.values)
-        mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      } catch (imageError: any) {
-        if (requestSerial !== mapDataRequestSerial) return
-        mapRenderData.value.gridData = null
-        mapRenderData.value.error = imageError.message || '强对流产品数据解析失败'
-        console.error('Failed to load convection product png:', imageError)
+        if (!data) continue
+        data = normalizeMapGridDataForCurrentFactor(data)
+        dataCache.value[cacheKey] = data
+      }
+
+      if (ctx.requestSerial !== mapDataRequestSerial) return true
+      mapRenderData.value.gridData = data
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+      timeline.value.currentIndex = labels.indexOf(label)
+      timeline.value.currentLabel = label
+      // 让后续 isCurrentRefresh 校验对齐到实际展示的时次
+      ctx.currentTimeFile = label.filePath
+      return true
+    }
+    return false
+  }
+
+  async function refreshNormalGrid(ctx: RefreshContext, factor: FactorConfig, currentTimeFile: string) {
+    if (timelineParams.value.ele == '') {
+      mapRenderData.value.error = '当前要素数据开发中，暂无数据可展示'
+      mapRenderData.value.gridData = null
+      return
+    }
+    if (!currentTimeFile) {
+      // filePath 为空说明接口没给可用文件：先尝试回退，仍无数据再交给空状态
+      mapRenderData.value.gridData = null
+      markStaleGrid(false, true)
+      try {
+        await loadNearestAvailableGrid(ctx, factor)
       } finally {
-        if (requestSerial === mapDataRequestSerial) {
+        if (isCurrentRefresh(ctx, false)) {
           mapRenderData.value.loading = false
+          isGridStale.value = false
         }
       }
+      return
+    }
+    const cacheKey = `${ctx.requestProductMode}_${factor.type}_${currentOption.value}_${currentTimeFile}`
+    if (dataCache.value[cacheKey]) {
+      const data = normalizeMapGridDataForCurrentFactor(dataCache.value[cacheKey])
+      dataCache.value[cacheKey] = data
+      mapRenderData.value.gridData = data
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+      isGridStale.value = false
+      return
+    }
+
+    markStaleGrid(!!mapRenderData.value.gridData, true)
+    mapRenderData.value.error = null
+
+    try {
+      const dataUrl = await generateData(currentTimeFile)
+      if (!isCurrentRefresh(ctx)) return
+      if (!dataUrl) {
+        // 该时次文件尚未生成：回退到最近有数据的时次，避免空白地图 + 暂无数据
+        if (await loadNearestAvailableGrid(ctx, factor)) return
+        mapRenderData.value.gridData = null
+        mapRenderData.value.lastUpdateTime = new Date().toISOString()
+        return
+      }
+      const data = normalizeMapGridDataForCurrentFactor(dataUrl)
+      dataCache.value[cacheKey] = data
+      mapRenderData.value.gridData = data
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+      refreshState.value.lastRefreshTime = new Date().toISOString()
+      refreshState.value.refreshCount++
+    } catch (error: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.error = error.message || '加载数据失败'
+      console.error('Failed to refresh map data:', error)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
+  }
+
+  /**
+   * 手动刷新地图数据：按产品/要素分发给独立 helper，公共行为（请求上下文、stale 标记）
+   * 收敛在此处，便于各分支单独演进而不改变对外 API。
+   */
+  async function refreshMapData() {
+    const ctx = makeRefreshContext()
+    const { currentTimeFile } = ctx
+    const factor = currentFactor.value
+    isGridStale.value = false
+    hasLoadedOnce.value = true
+
+    if (isConvectionImageProduct.value) {
+      await refreshScmocProduct(ctx, convectionProductFiles.value[currentTimeFile], currentTimeFile)
       return
     }
     if (isConvectionLightningLive.value) {
@@ -938,141 +1233,15 @@ export const useMapStore = defineStore('map', () => {
       return
     }
     if (isConvectionRadarLive.value) {
-      const frame = radarFrames.value[currentTimeFile]
-      mapRenderData.value.gridData = null
-      mapRenderData.value.convectionData = null
-      mapRenderData.value.colorConfig = null
-      if (!frame) {
-        releaseRadarImageUrl()
-        mapRenderData.value.error = null
-        return
-      }
-      mapRenderData.value.loading = !mapRenderData.value.radarImageUrl
-      mapRenderData.value.error = null
-      try {
-        // filePath 必须传 FileName（纯文件名），传 Url（MAX/xxx.png）会 404
-        const blob = radarImageCache.value[frame.fileName]
-          || await downloadRadarFile({ filePath: frame.fileName })
-        if (requestSerial !== mapDataRequestSerial) return
-        radarImageCache.value[frame.fileName] = blob
-        // 先换上新图再回收旧 blob，中间不留空白帧
-        const nextImageUrl = URL.createObjectURL(blob)
-        const previousImageUrl = mapRenderData.value.radarImageUrl
-        mapRenderData.value.radarImageUrl = nextImageUrl
-        if (previousImageUrl) URL.revokeObjectURL(previousImageUrl)
-        mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      } catch (radarError: any) {
-        if (requestSerial !== mapDataRequestSerial) return
-        releaseRadarImageUrl()
-        mapRenderData.value.error = radarError?.response?.data?.returnMessage
-          || radarError?.message
-          || '雷达实况数据加载失败'
-        console.error('Failed to load radar png:', radarError)
-      } finally {
-        if (requestSerial === mapDataRequestSerial) {
-          mapRenderData.value.loading = false
-        }
-      }
+      await refreshRadarLive(ctx, radarFrames.value[currentTimeFile])
       return
     }
     if (isConvectionRadarForecast.value) {
-      const frame = radarForecastFrames.value[currentTimeFile]
-      mapRenderData.value.convectionData = null
-      if (!frame) {
-        mapRenderData.value.gridData = null
-        mapRenderData.value.error = '当前雷达外推时次不存在'
-        return
-      }
-
-      mapRenderData.value.loading = !mapRenderData.value.gridData
-      mapRenderData.value.error = null
-      // 逐帧播放时保留上一帧的网格，等新数据到手再整体替换，避免中间出现一帧空白（闪屏）
-      // 外推是灰度图，色标由前端按 dBZ 色阶给定，不等接口
-      mapRenderData.value.colorConfig = getRadarForecastColorConfig()
-
-      try {
-        const imageCacheKey = `${frame.ptime}_${frame.filePath}`
-        const blob = radarForecastImageCache.value[imageCacheKey]
-          || await downloadRadarForecastFile({ filePath: frame.filePath, ptime: frame.ptime })
-        const grid = await parseScmocPngData(blob)
-        // filePath 里的 "/" 由接口层统一换成 "@"，这里保留原始值做缓存键
-        if (
-          requestSerial !== mapDataRequestSerial
-          || requestProductMode !== productMode.value
-          || requestSelection !== currentSelection.value
-          || currentTimeFile !== timeline.value.currentLabel.filePath
-        ) {
-          return
-        }
-        radarForecastImageCache.value[imageCacheKey] = blob
-        mapRenderData.value.gridData = buildRenderGrid(
-          frame.filePath,
-          grid.meta,
-          maskRadarForecastEchoValues(grid.values),
-        )
-        mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      } catch (forecastError: any) {
-        if (requestSerial !== mapDataRequestSerial) return
-        mapRenderData.value.gridData = null
-        mapRenderData.value.error = forecastError?.response?.data?.returnMessage
-          || forecastError?.message
-          || '雷达外推数据解析失败'
-        console.error('Failed to load radar forecast png:', forecastError)
-      } finally {
-        if (requestSerial === mapDataRequestSerial) {
-          mapRenderData.value.loading = false
-        }
-      }
+      await refreshRadarForecast(ctx, radarForecastFrames.value[currentTimeFile])
       return
     }
     if (isConvectionGrbProduct.value) {
-      const file = grbProductFiles.value[currentTimeFile]
-      if (!file) {
-        mapRenderData.value.gridData = null
-        mapRenderData.value.error = '当前实况产品时次不存在'
-        return
-      }
-
-      mapRenderData.value.loading = !mapRenderData.value.gridData
-      mapRenderData.value.error = null
-      mapRenderData.value.convectionData = null
-      // 逐帧播放时保留上一帧的网格，等新数据到手再替换，避免中间插入一帧空白（闪屏）
-
-      try {
-        const imageCacheKey = `${file.prodCode}_${file.ptime}_${file.filePath}`
-        const blob = grbProductImageCache.value[imageCacheKey]
-          || await downloadGrbGridFile({ ptime: file.ptime, filePath: file.filePath })
-        const grid = await parseScmocPngData(blob)
-        if (
-          requestSerial !== mapDataRequestSerial
-          || requestProductMode !== productMode.value
-          || requestSelection !== currentSelection.value
-          || currentTimeFile !== timeline.value.currentLabel.filePath
-        ) {
-          return
-        }
-        grbProductImageCache.value[imageCacheKey] = blob
-        const config = await loadCurrentColorConfig()
-        if (
-          requestSerial !== mapDataRequestSerial
-          || requestSelection !== currentSelection.value
-          || currentTimeFile !== timeline.value.currentLabel.filePath
-        ) {
-          return
-        }
-        mapRenderData.value.colorConfig = config
-        mapRenderData.value.gridData = buildRenderGrid(file.filePath, grid.meta, grid.values)
-        mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      } catch (imageError: any) {
-        if (requestSerial !== mapDataRequestSerial) return
-        mapRenderData.value.gridData = null
-        mapRenderData.value.error = imageError.message || '实况产品数据解析失败'
-        console.error('Failed to load GRB product png:', imageError)
-      } finally {
-        if (requestSerial === mapDataRequestSerial) {
-          mapRenderData.value.loading = false
-        }
-      }
+      await refreshGrbProduct(ctx, grbProductFiles.value[currentTimeFile])
       return
     }
     if (isConvectionRiskView.value) {
@@ -1080,61 +1249,7 @@ export const useMapStore = defineStore('map', () => {
       mapRenderData.value.error = null
       return
     }
-    if(timelineParams.value.ele == ''){
-      mapRenderData.value.error = '当前要素数据开发中，暂无数据可展示'
-      mapRenderData.value.gridData = null
-      return
-    }
-    if (!currentTimeFile) {
-      mapRenderData.value.gridData = null
-      return
-    }
-    // 构建缓存key
-    const cacheKey = `${productMode.value}_${factor.type}_${currentOption.value}_${currentTimeFile}`
-
-    // 检查缓存
-    if (dataCache.value[cacheKey]) {
-      const data = normalizeMapGridDataForCurrentFactor(dataCache.value[cacheKey])
-      dataCache.value[cacheKey] = data
-      mapRenderData.value.gridData = data
-      mapRenderData.value.lastUpdateTime = new Date().toISOString()
-      return
-    }
-
-    // 加载数据
-    mapRenderData.value.loading = true
-    mapRenderData.value.error = null
-
-    try {
-      // 根据要素类型和选项获取数据
-      const dataUrl = await generateData(currentTimeFile)
-      if (
-        requestSerial !== mapDataRequestSerial
-        || requestProductMode !== productMode.value
-        || requestSelection !== currentSelection.value
-        || currentTimeFile !== timeline.value.currentLabel.filePath
-      ) {
-        return
-      }
-      console.log(dataUrl,'map')
-      const data = normalizeMapGridDataForCurrentFactor(dataUrl)
-      // 缓存数据
-      dataCache.value[cacheKey] = data
-      mapRenderData.value.gridData = data
-      mapRenderData.value.lastUpdateTime = new Date().toISOString()
-
-      // 更新刷新状态
-      refreshState.value.lastRefreshTime = new Date().toISOString()
-      refreshState.value.refreshCount++
-    } catch (error: any) {
-      if (requestSerial !== mapDataRequestSerial) return
-      mapRenderData.value.error = error.message || '加载数据失败'
-      console.error('Failed to refresh map data:', error)
-    } finally {
-      if (requestSerial === mapDataRequestSerial) {
-        mapRenderData.value.loading = false
-      }
-    }
+    await refreshNormalGrid(ctx, factor, currentTimeFile)
   }
 
   /**
@@ -1147,15 +1262,17 @@ export const useMapStore = defineStore('map', () => {
     }
     const res = await getDataFile(params)
     // 调试：打印 /api/getDataFile 的完整返回，查看除网格值外还有哪些字段
-    console.log(`[getDataFile] ele=${currentGridEle.value} filePath=${filePath}`, res)
-    console.log('[getDataFile] 返回顶层字段:', Object.keys(res || {}))
-    if (res?.DS && typeof res.DS === 'object') {
-      console.log('[getDataFile] DS 字段:', Object.fromEntries(
-        Object.entries(res.DS).map(([key, value]) => [
-          key,
-          Array.isArray(value) ? `Array(${value.length})，前5项: ${JSON.stringify(value.slice(0, 5))}` : value,
-        ]),
-      ))
+    if (import.meta.env.DEV) {
+      console.log(`[getDataFile] ele=${currentGridEle.value} filePath=${filePath}`, res)
+      console.log('[getDataFile] 返回顶层字段:', Object.keys(res || {}))
+      if (res?.DS && typeof res.DS === 'object') {
+        console.log('[getDataFile] DS 字段:', Object.fromEntries(
+          Object.entries(res.DS).map(([key, value]) => [
+            key,
+            Array.isArray(value) ? `Array(${value.length})，前5项: ${JSON.stringify(value.slice(0, 5))}` : value,
+          ]),
+        ))
+      }
     }
     return res.DS
   }
@@ -1187,8 +1304,14 @@ export const useMapStore = defineStore('map', () => {
     return roundVisibilityGridValue(value, missingValue)
   }
 
+  /** 同一网格对象重复做能见度取整时直接复用结果，避免每次刷新都遍历整个 Float32Array */
+  const visibilityRoundedCache = new WeakMap<object, any>()
+
   function roundVisibilityGridData(gridData: any) {
     if (!gridData) return gridData
+
+    const cached = visibilityRoundedCache.get(gridData)
+    if (cached) return cached
 
     const missingValue = gridData.missingValue
 
@@ -1198,29 +1321,35 @@ export const useMapStore = defineStore('map', () => {
         values[index] = Number(roundVisibilityGridValue(gridData.values[index], missingValue))
       }
 
-      return {
+      const rounded = {
         ...gridData,
         __visibilityUnit: 'm',
         values,
         minValue: roundOptionalVisibilityGridValue(gridData.minValue, missingValue),
         maxValue: roundOptionalVisibilityGridValue(gridData.maxValue, missingValue),
       }
+      visibilityRoundedCache.set(gridData, rounded)
+      return rounded
     }
 
     if (Array.isArray(gridData.v)) {
-      return {
+      const rounded = {
         ...gridData,
         __visibilityUnit: 'm',
         v: gridData.v.map((value: unknown) => roundVisibilityGridValue(value, missingValue)),
         minValue: roundOptionalVisibilityGridValue(gridData.minValue, missingValue),
         maxValue: roundOptionalVisibilityGridValue(gridData.maxValue, missingValue),
       }
+      visibilityRoundedCache.set(gridData, rounded)
+      return rounded
     }
 
-    return {
+    const rounded = {
       ...gridData,
       __visibilityUnit: 'm',
     }
+    visibilityRoundedCache.set(gridData, rounded)
+    return rounded
   }
 
   /**
@@ -1232,26 +1361,6 @@ export const useMapStore = defineStore('map', () => {
       await refreshMapData()
     } finally {
       refreshState.value.isRefreshing = false
-    }
-  }
-
-  /**
-   * 设置自动刷新
-   */
-  function setAutoRefresh(intervalMs: number) {
-    refreshState.value.autoRefreshInterval = intervalMs
-
-    // 如果已经有定时器，先清除
-    if ((refreshState as any)._autoRefreshTimer) {
-      clearInterval((refreshState as any)._autoRefreshTimer)
-        ; (refreshState as any)._autoRefreshTimer = null
-    }
-
-    // 设置新的定时器
-    if (intervalMs > 0) {
-      (refreshState as any)._autoRefreshTimer = setInterval(() => {
-        manualRefresh()
-      }, intervalMs)
     }
   }
 
@@ -1280,6 +1389,34 @@ export const useMapStore = defineStore('map', () => {
   )
 
   /**
+   * 告警时间列表缓存与请求去重：
+   * - ptime / validtime 列表短期内不变，同一 ele 反复点击时间轴无需重复请求；
+   * - token 让重复点击只有最后一次生效，避免 N+1 请求叠加时旧结果覆盖新画面；
+   * - 告警地区请求用固定大小的并发池，防止一次点击几十个时效同时打满接口。
+   */
+  const alarmTimeListCache = new Map<string, string[] | number[]>()
+  const alarmForecastToken = { value: 0 }
+  const alarmLiveToken = { value: 0 }
+  const ALARM_FETCH_CONCURRENCY = 4
+
+  async function mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length)
+    let cursor = 0
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++
+        results[index] = await worker(items[index], index)
+      }
+    })
+    await Promise.all(runners)
+    return results
+  }
+
+  /**
    * 按当前「风险」选项拉取强对流告警（预报）三个接口，一次点击依次请求：
    * 起报时间列表 → 该起报时间下的时效列表 → 每个时效的告警地区。
    * 结果写入 convectionAlarmSource，由 rebuildConvectionData 生成 0-24h 预报帧。
@@ -1287,48 +1424,62 @@ export const useMapStore = defineStore('map', () => {
   async function loadConvectionAlarmTimeline() {
     if (!isConvectionRiskView.value) return null
 
+    const token = ++alarmForecastToken.value
     const ele = currentConvectionAlarmEle.value
     const requestSelection = currentSelection.value
+    const isCurrent = () => token === alarmForecastToken.value
+      && requestSelection === currentSelection.value
+      && ele === currentConvectionAlarmEle.value
 
     mapRenderData.value.loading = true
     mapRenderData.value.error = null
 
     try {
-      const ptimeResponse = await getConvectionAlarmPtimeList({ ele })
-      if (requestSelection !== currentSelection.value || ele !== currentConvectionAlarmEle.value) return null
-
-      const ptimeList = (Array.isArray(ptimeResponse.DS) ? ptimeResponse.DS : [])
-        .map((item) => String(item ?? '').trim())
-        .filter((item) => /^\d{14}$/.test(item))
-        .sort()
-      const latestPtime = ptimeList[ptimeList.length - 1]
+      const ptimeKey = `forecast:ptime:${ele}`
+      let ptimeList = alarmTimeListCache.get(ptimeKey) as string[] | undefined
+      if (!ptimeList) {
+        const ptimeResponse = await getConvectionAlarmPtimeList({ ele })
+        if (!isCurrent()) return null
+        ptimeList = (Array.isArray(ptimeResponse.DS) ? ptimeResponse.DS : [])
+          .map((item) => String(item ?? '').trim())
+          .filter((item) => /^\d{14}$/.test(item))
+          .sort()
+        alarmTimeListCache.set(ptimeKey, ptimeList)
+      }
+      const latestPtime = ptimeList![ptimeList!.length - 1]
       if (!latestPtime) {
         convectionAlarmSource.value = null
         return rebuildConvectionData()
       }
 
-      const validTimeResponse = await getConvectionAlarmValidTimeList({ ele, ptime: latestPtime })
-      if (requestSelection !== currentSelection.value || ele !== currentConvectionAlarmEle.value) return null
-
-      const validTimes = (Array.isArray(validTimeResponse.DS) ? validTimeResponse.DS : [])
-        .map((item) => Number(item))
-        .filter((item) => Number.isFinite(item) && item > 0)
-        .sort((a, b) => a - b)
-        .slice(0, CONVECTION_ALARM_MAX_FRAMES)
-      if (!validTimes.length) {
+      const validTimeKey = `forecast:valid:${ele}:${latestPtime}`
+      let validTimes = alarmTimeListCache.get(validTimeKey) as number[] | undefined
+      if (!validTimes) {
+        const validTimeResponse = await getConvectionAlarmValidTimeList({ ele, ptime: latestPtime })
+        if (!isCurrent()) return null
+        validTimes = (Array.isArray(validTimeResponse.DS) ? validTimeResponse.DS : [])
+          .map((item) => Number(item))
+          .filter((item) => Number.isFinite(item) && item > 0)
+          .sort((a, b) => a - b)
+          .slice(0, CONVECTION_ALARM_MAX_FRAMES)
+        alarmTimeListCache.set(validTimeKey, validTimes)
+      }
+      if (!validTimes!.length) {
         convectionAlarmSource.value = null
         return rebuildConvectionData()
       }
 
-      // 逐时效取告警地区：单个时效失败不影响其他时效
-      const alarmResponses = await Promise.all(
-        validTimes.map((validTime) => getConvectionAlarmList({ ele, ptime: latestPtime, validTime })
-          .catch(() => null)),
+      // 逐时效取告警地区：单个时效失败不影响其他时效，限流避免 N+1 请求瞬时打满后端
+      const alarmResponses = await mapWithConcurrency(
+        validTimes!,
+        ALARM_FETCH_CONCURRENCY,
+        (validTime) => getConvectionAlarmList({ ele, ptime: latestPtime, validTime })
+          .catch(() => null),
       )
-      if (requestSelection !== currentSelection.value || ele !== currentConvectionAlarmEle.value) return null
+      if (!isCurrent()) return null
 
       const frames: Record<string, Record<string, ConvectionRiskLevel>> = {}
-      validTimes.forEach((validTime, index) => {
+      validTimes!.forEach((validTime, index) => {
         const rows = alarmResponses[index]?.DS
         frames[buildAlarmFrameKey(ele, validTime)] = buildAlarmRiskMap(Array.isArray(rows) ? rows : [])
       })
@@ -1363,44 +1514,57 @@ export const useMapStore = defineStore('map', () => {
   async function loadConvectionLiveAlarmTimeline() {
     if (!isConvectionRiskView.value) return null
 
+    const token = ++alarmLiveToken.value
     const ele = currentConvectionAlarmEle.value
     const requestSelection = currentSelection.value
+    const isCurrent = () => token === alarmLiveToken.value
+      && requestSelection === currentSelection.value
+      && ele === currentConvectionAlarmEle.value
 
     mapRenderData.value.loading = true
     mapRenderData.value.error = null
 
     try {
-      const ptimeResponse = await getConvectionLivePtimeList({ ele })
-      if (requestSelection !== currentSelection.value || ele !== currentConvectionAlarmEle.value) return null
-
-      // 接口给的是「一周内的实况时间」，可能倒序或有重复，这里去重后升序
-      const ptimeList = Array.from(
-        new Set(
-          (Array.isArray(ptimeResponse.DS) ? ptimeResponse.DS : [])
-            .map((item) => String(item ?? '').trim())
-            .filter((item) => /^\d{14}$/.test(item)),
-        ),
-      ).sort()
-      const latestPtime = ptimeList[ptimeList.length - 1]
+      const ptimeKey = `live:ptime:${ele}`
+      let ptimeList = alarmTimeListCache.get(ptimeKey) as string[] | undefined
+      if (!ptimeList) {
+        const ptimeResponse = await getConvectionLivePtimeList({ ele })
+        if (!isCurrent()) return null
+        // 接口给的是「一周内的实况时间」，可能倒序或有重复，这里去重后升序
+        ptimeList = Array.from(
+          new Set(
+            (Array.isArray(ptimeResponse.DS) ? ptimeResponse.DS : [])
+              .map((item) => String(item ?? '').trim())
+              .filter((item) => /^\d{14}$/.test(item)),
+          ),
+        ).sort()
+        alarmTimeListCache.set(ptimeKey, ptimeList)
+      }
+      const latestPtime = ptimeList![ptimeList!.length - 1]
       if (!latestPtime) {
         convectionLiveAlarmSource.value = null
         return rebuildConvectionData()
       }
 
       // 只渲染最新实况时间往前 CONVECTION_LIVE_WINDOW_MINUTES 分钟内的时次（0-2h）
-      const liveTimes = pickConvectionLivePtimes(ptimeList, latestPtime)
-      // 单个时次没有数据（空 DS 或该时次请求失败）不应拖垮整条时间轴
-      const alarmResponses = await Promise.allSettled(
-        liveTimes.map((ptime) => getConvectionLiveAlarmList({ ele, ptime })),
+      const liveTimes = pickConvectionLivePtimes(ptimeList!, latestPtime)
+      // 单个时次没有数据（空 DS 或该时次请求失败）不应拖垮整条时间轴；限流并支持取消
+      const alarmResponses = await mapWithConcurrency(
+        liveTimes,
+        ALARM_FETCH_CONCURRENCY,
+        (ptime) => getConvectionLiveAlarmList({ ele, ptime }).then(
+          (value) => ({ status: 'fulfilled' as const, value }),
+          (reason) => ({ status: 'rejected' as const, reason }),
+        ),
       )
-      if (requestSelection !== currentSelection.value || ele !== currentConvectionAlarmEle.value) return null
+      if (!isCurrent()) return null
 
       const frames: Record<string, Record<string, ConvectionRiskLevel>> = {}
       const ptimes: string[] = []
       liveTimes.forEach((ptime, index) => {
         const settled = alarmResponses[index]
         if (settled.status === 'rejected') {
-          console.warn(`强对流实况告警 ${ptime} 获取失败，跳过该时次`, settled.reason)
+          if (import.meta.env.DEV) { console.warn(`强对流实况告警 ${ptime} 获取失败，跳过该时次`, settled.reason) }
           return
         }
         frames[ptime] = buildAlarmRiskMap(Array.isArray(settled.value?.DS) ? settled.value.DS : [])
@@ -1939,9 +2103,38 @@ export const useMapStore = defineStore('map', () => {
 
   /**
    * 清除缓存
+   * keyPrefixes 为空时全清；传入前缀时只清相关产品/要素，保留其余帧的解析结果
    */
-  function clearCache() {
-    dataCache.value = {}
+  const pruneRecordByPrefix = (record: Record<string, any>, prefixes: string[]) => {
+    if (!prefixes.length) return
+    for (const key of Object.keys(record)) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) delete record[key]
+    }
+  }
+
+  const clearParsedGridCache = (keyPrefixes: string[] = []) => {
+    if (!keyPrefixes.length) {
+      parsedGridCache.value = {}
+      return
+    }
+    const next: Record<string, any> = {}
+    for (const [key, value] of Object.entries(parsedGridCache.value)) {
+      if (!keyPrefixes.some((prefix) => key.startsWith(prefix))) next[key] = value
+    }
+    parsedGridCache.value = next
+  }
+
+  function clearCache(keyPrefixes: string[] = []) {
+    if (!keyPrefixes.length) {
+      dataCache.value = {}
+    } else {
+      const next: Record<string, any> = {}
+      for (const [key, value] of Object.entries(dataCache.value)) {
+        if (!keyPrefixes.some((prefix) => key.startsWith(prefix))) next[key] = value
+      }
+      dataCache.value = next
+    }
+    clearParsedGridCache(keyPrefixes)
   }
 
   /**
@@ -2002,6 +2195,8 @@ export const useMapStore = defineStore('map', () => {
     timeline,
     baseTime,
     mapRenderData,
+    isGridStale,
+    hasLoadedOnce,
     refreshState,
     dataCache,
     colorConfigCache,
@@ -2014,7 +2209,6 @@ export const useMapStore = defineStore('map', () => {
     setTimelineLabels,
     refreshMapData,
     manualRefresh,
-    setAutoRefresh,
     setBoundaryData,
     setColorConfig,
     setConvectionWarningData,

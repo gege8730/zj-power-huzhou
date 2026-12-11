@@ -32,7 +32,8 @@
         <el-button
           class="action-btn"
           type="primary"
-          :disabled="!canDownload"
+          :loading="exporting"
+          :disabled="!canDownload || exporting"
           :title="canDownload ? '导出当前查询结果为 Excel' : '暂无可导出的查询结果'"
           @click="handleDownload"
         >
@@ -205,14 +206,23 @@
     </div>
 
     <!-- 查询结果 -->
-    <section class="result-panel" v-loading="liveLoading || forecastLoading">
+    <section class="result-panel">
       <div class="panel-title-block">
         <span class="panel-text" data-title="查询结果">查询结果</span>
+        <span v-if="resultCount > 0" class="result-count">共 {{ resultCount }} 条 / {{ districtCount }} 个区县</span>
       </div>
-      <div class="panel-body">
+      <div
+        class="panel-body"
+        v-loading="liveLoading || forecastLoading"
+        element-loading-text="正在查询，请稍候…"
+        element-loading-background="rgba(3, 29, 66, 0.88)"
+      >
+        <div class="table-wrap">
+        <Transition name="result-fade" mode="out-in">
         <el-table
+          :key="resultVersion"
           class="query-result-table"
-          :data="resultRows"
+          :data="pagedResultRows"
           :span-method="mergeResultRows"
           height="100%"
           size="default"
@@ -316,13 +326,25 @@
             </el-table-column>
           </el-table-column>
         </el-table>
+        </Transition>
+        </div>
+        <div class="pagination-bar" v-if="resultRows.length > 0">
+          <el-pagination
+            v-model:current-page="currentPage"
+            v-model:page-size="pageSize"
+            :page-sizes="[50, 100, 200]"
+            :total="resultRows.length"
+            layout="total, sizes, prev, pager, next, jumper"
+            background
+          />
+        </div>
       </div>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import { ElMessage } from "element-plus";
 import dayjs from "dayjs";
 import { columnLetter, downloadXlsx } from "@/utils/xlsxExport";
@@ -535,6 +557,13 @@ const liveError = ref("");
 const forecastError = ref("");
 const liveLoading = ref(false);
 const forecastLoading = ref(false);
+const exporting = ref(false);
+
+// 分页：以固定页大小渲染平坦结果行，避免一次性挂载千级 DOM
+const currentPage = ref(1);
+const pageSize = ref(100);
+// 结果交换时的淡入淡出版本号
+const resultVersion = ref(0);
 
 let liveRequestId = 0;
 let forecastRequestId = 0;
@@ -546,6 +575,8 @@ const resultEmptyText = computed(() => {
 });
 
 // 核心数据结构变更：实况按时间片段横向展开
+// 小时模式下列数随时间跨度线性增长，限制单页最多 48 个时段，防止生成上百列表格
+const MAX_HOURLY_SLOTS = 48;
 const timeSlots = ref<string[]>([]);
 const liveDataMap = ref<Record<string, Record<string, { weather: string; temp: string; rain: string; wind: string }>>>({});
 const forecastRowsMap = ref<Record<string, any>>({});
@@ -606,6 +637,9 @@ interface ResultRow {
   forecastWind: string;
 }
 
+// 区县排序表只依赖常量选项，提升到模块级避免每次重建
+const districtOrder = new Map(districtOptions.map((item, index) => [item.label, index]));
+
 const resultRows = computed<ResultRow[]>(() => {
   const map = new Map<string, ResultRow>();
   
@@ -639,13 +673,27 @@ const resultRows = computed<ResultRow[]>(() => {
     target.forecastWind = f.wind;
   });
 
-  const districtOrder = new Map(districtOptions.map((item, index) => [item.label, index]));
   return Array.from(map.values()).sort((a, b) => {
     const districtDifference =
       (districtOrder.get(a.district) ?? Number.MAX_SAFE_INTEGER) -
       (districtOrder.get(b.district) ?? Number.MAX_SAFE_INTEGER);
     return districtDifference || a.district.localeCompare(b.district, "zh-CN") || a.street.localeCompare(b.street, "zh-CN");
   });
+});
+
+// 当前页切片：el-table 只挂载当前页的 DOM，区县合并仍基于完整排序结果
+const pagedResultRows = computed(() => {
+  const size = pageSize.value;
+  const start = (currentPage.value - 1) * size;
+  return resultRows.value.slice(start, start + size);
+});
+
+const resultCount = computed(() => resultRows.value.length);
+const districtCount = computed(() => new Set(resultRows.value.map((row) => row.district)).size);
+
+// 分页/尺寸变化时把合并计算按当前页重新定位
+watch([currentPage, pageSize], () => {
+  resultVersion.value += 1;
 });
 
 const hasLiveColumns = computed(() => {
@@ -661,14 +709,18 @@ const hasForecastColumns = computed(() => Object.values(forecastColumnVisible.va
 function mergeResultRows({ row, column, rowIndex }: { row: ResultRow; column: { property: string }; rowIndex: number }) {
   if (column.property !== "district") return;
   const data = resultRows.value;
-  const previous = data[rowIndex - 1];
+  // 页内下标换算到完整结果集偏移，并限制合并范围在当前页，避免跨页合并丢单元格
+  const pageStart = (currentPage.value - 1) * pageSize.value;
+  const actualIndex = pageStart + rowIndex;
+  const pageEnd = pageStart + pageSize.value;
+  const previous = actualIndex > pageStart ? data[actualIndex - 1] : undefined;
 
   if (previous && previous.district === row.district) {
     return { rowspan: 0, colspan: 0 };
   }
 
   let rowspan = 1;
-  for (let i = rowIndex + 1; i < data.length; i++) {
+  for (let i = actualIndex + 1; i < data.length && i < pageEnd; i++) {
     if (data[i].district !== row.district) break;
     rowspan++;
   }
@@ -700,11 +752,21 @@ async function handleLiveQuery(options: { silent?: boolean } = {}) {
     return;
   }
 
-  liveLoading.value = true;
-  const requestId = ++liveRequestId;
   const startTime = dayjs(liveStartTime.value).startOf("hour").format("YYYYMMDDHHmmss");
   const endTime = dayjs(liveEndTime.value).startOf("hour").format("YYYYMMDDHHmmss");
   const queryType: TownWeatherQueryType = liveForm.queryMode === "hourly" ? "HOUR" : "RANGE";
+
+  // 小时模式的列数随时间跨度增长，超过上限时保留当前数据并提示缩小范围
+  if (queryType === "HOUR") {
+    const slotCount = dayjs(endTime).diff(dayjs(startTime), "hour") + 1;
+    if (slotCount > MAX_HOURLY_SLOTS) {
+      if (!silent) ElMessage.warning(`小时模式最多支持 ${MAX_HOURLY_SLOTS} 个时段（当前 ${slotCount} 个），请缩小时间范围，已保留当前结果`);
+      return;
+    }
+  }
+
+  liveLoading.value = true;
+  const requestId = ++liveRequestId;
   
   const params = {
     queryType,
@@ -852,6 +914,7 @@ function handleClear() {
   timeSlots.value = [];
   liveDataMap.value = {};
   forecastRowsMap.value = {};
+  currentPage.value = 1;
   
   queried.value = false;
   forecastQueried.value = false;
@@ -912,13 +975,15 @@ function buildExportColumns(): { live: Array<ExportColumn & { slot: string }>; f
   return { live, forecast };
 }
 
-function handleDownload() {
+async function handleDownload() {
   const rows = resultRows.value;
   if (!rows.length) {
     ElMessage.warning("暂无可下载的查询结果，请先查询");
     return;
   }
-
+  if (exporting.value) return;
+  exporting.value = true;
+  try {
   const { live, forecast } = buildExportColumns();
   const totalColumns = 2 + live.length + forecast.length;
   // 有数据分组时表头三级（分组 → 时次/时段 → 要素），否则只有一级
@@ -1008,7 +1073,7 @@ function handleDownload() {
   ];
 
   const stamp = dayjs().format("YYYYMMDDHHmm");
-  downloadXlsx({
+  await downloadXlsx({
     fileName: `气象数据查询_${stamp}.xlsx`,
     sheets: [
       {
@@ -1021,19 +1086,38 @@ function handleDownload() {
     ],
   });
   ElMessage.success(`已导出 ${rows.length} 条记录`);
+  } catch (error) {
+    ElMessage.error(`导出失败：${(error as Error)?.message || "未知错误"}`);
+  } finally {
+    exporting.value = false;
+  }
 }
 
-onMounted(() => {
+function startLiveClock() {
+  if (liveClockTimer) return;
   liveClockTimer = setInterval(() => {
     liveNow.value = dayjs();
   }, 30_000);
+}
+
+function stopLiveClock() {
+  if (liveClockTimer) {
+    clearInterval(liveClockTimer);
+    liveClockTimer = undefined;
+  }
+}
+
+onMounted(() => {
+  startLiveClock();
   if (liveForm.enabled) void handleLiveQuery({ silent: true });
   if (forecastForm.enabled) void handleForecastQuery({ silent: true });
 });
 
-onUnmounted(() => {
-  if (liveClockTimer) clearInterval(liveClockTimer);
-});
+// keep-alive 失活时暂停 30s 时钟，避免后台组件持续触发更新
+onActivated(startLiveClock);
+onDeactivated(stopLiveClock);
+
+onUnmounted(stopLiveClock);
 
 watch(
   () => topForm.district,
@@ -1205,6 +1289,9 @@ watch(
 
 .result-panel .panel-title-block {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
   padding: 0.55rem 1rem;
   background: rgba(19, 79, 146, 0.4);
   border-bottom: 1px solid rgba(42, 156, 238, 0.22);
@@ -1216,11 +1303,49 @@ watch(
   font-weight: 600;
 }
 
+.result-panel .result-count {
+  color: #6fb6e0;
+  font-size: clamp(0.72rem, 0.72vw, 0.85rem);
+}
+
 .result-panel .panel-body {
   flex: 1;
   min-height: 0; /* 🔥 关键：让表格填满剩余空间 */
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.pagination-bar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.35rem 0.75rem;
+  background: rgba(3, 29, 66, 0.9);
+  border-top: 1px solid rgba(42, 156, 238, 0.22);
+}
+
+.pagination-bar :deep(.el-pagination) {
+  --el-pagination-bg-color: #0a2d5c;
+  --el-pagination-button-bg-color: #0a2d5c;
+  --el-pagination-text-color: #cfe6f5;
+  --el-pagination-button-color: #cfe6f5;
+  --el-fill-color-blank: #0a2d5c;
+}
+
+.result-fade-enter-active,
+.result-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+.result-fade-enter-from,
+.result-fade-leave-to {
+  opacity: 0;
 }
 
 /* ==========================================================================
@@ -1240,11 +1365,6 @@ watch(
   --el-fill-color-lighter: #031d42;
   --el-fill-color-blank: #031d42;
 
-  /* 平滑滚动 */
-  :deep(.el-scrollbar__wrap) {
-    scroll-behavior: smooth;
-  }
-  
   /* 滚动条样式 */
   :deep(.el-scrollbar__thumb) {
     background-color: rgba(42, 156, 238, 0.6) !important;

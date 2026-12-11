@@ -269,7 +269,14 @@ watch(
   text-align: center;
   position: relative;
   display: block;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+}
+
+.nightTempText {
+  font-size: 11px;
 }
 
 .btm_tip {

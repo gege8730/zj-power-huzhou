@@ -37,6 +37,26 @@ export const useQueryPivotStore = defineStore("queryPivot", () => {
     activePrimary.value = key;
   }
 
+  // 评估页 filePath 缓存：按产品类型 + 站点缓存，避免重复打开 tab 时重走 getForecastData
+  const filePathCache = new Map<string, string>();
+
+  function filePathCacheKey(prodCode: string, station: string) {
+    return `${prodCode}|${station}`;
+  }
+
+  function getCachedFilePath(prodCode: string, station: string): string | undefined {
+    return filePathCache.get(filePathCacheKey(prodCode, station));
+  }
+
+  function setCachedFilePath(prodCode: string, station: string, filePath: string) {
+    filePathCache.set(filePathCacheKey(prodCode, station), filePath);
+  }
+
+  /** 站点切换时可选择性清理缓存；默认保留以便切回时命中 */
+  function clearFilePathCache() {
+    filePathCache.clear();
+  }
+
   return {
     stations,
     selectedCity,
@@ -44,5 +64,8 @@ export const useQueryPivotStore = defineStore("queryPivot", () => {
     activePrimary,
     setSelectedCity,
     setActivePrimary,
+    getCachedFilePath,
+    setCachedFilePath,
+    clearFilePathCache,
   };
 });

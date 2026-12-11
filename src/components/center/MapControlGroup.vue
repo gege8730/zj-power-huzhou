@@ -123,11 +123,12 @@ watch(() => props.groups, (groups) => {
    position: relative 让 z-index 照旧生效（仍是 .map-stage 里的定位元素，压在地图画布之上）。 */
 .control-groups {
   position: relative;
-  width: clamp(8.5rem, 10.7vw, 10.2rem);
+  /* 宽度由 MapStage 的 .left-stack 统一给出，确保与下方「功能选择」左右边缘齐平 */
+  width: var(--left-stack-width, clamp(8.5rem, 10.7vw, 10.2rem));
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: clamp(0.5rem, 1.7vh, 1.05rem);
+  gap: 0;
   z-index: 5;
   pointer-events: auto;
 }

@@ -7,7 +7,7 @@ This repository is a Vue 3, Vite, and TypeScript single-page dashboard. `src/mai
 ## Build, Test, and Development Commands
 
 - `npm install` installs dependencies; first provide the `zjqx-gridfield-*.tgz` archive referenced by `package.json`.
-- `npm run dev` starts Vite on port 5173 and exposes the configured API proxies.
+- `npm run dev` starts Vite on port 5174 (configured in `vite.config.ts`) and exposes the configured API proxies.
 - `npm run type-check` runs strict Vue/TypeScript validation without emitting files.
 - `npm run build` creates the production bundle in `dist/`.
 - `npm run preview` serves that bundle for a production-like smoke test.
@@ -22,4 +22,4 @@ There is currently no automated test runner or coverage gate. Before submitting 
 
 ## Commit & Pull Request Guidelines
 
-Recent history uses short Chinese summaries without Conventional Commit prefixes, such as `能见度修正` and `数据接入和动画调整`. Keep each commit focused and describe the user-visible change directly. Pull requests should include a concise summary, linked issue when available, validation commands, and screenshots or video for visual changes. Call out changes to API contracts, map data, proxy targets, or environment variables. Never commit `node_modules`, `dist`, credentials, or secrets; remember that all `VITE_*` values are exposed to browser code.
+Recent history uses short Chinese summaries without Conventional Commit prefixes, such as `能见度修正` and `数据接入和动画调整`. Keep each commit focused and describe the user-visible change directly. Pull requests should include a concise summary, linked issue when available, validation commands, and screenshots or video for visual changes. Call out changes to API contracts, map data, proxy targets, or environment variables. Never commit `node_modules`, `dist`, credentials, or secrets; remember that all `VITE_*` values are exposed to browser code. Security note: `VITE_APP_KEY` / `VITE_APP_SECRET` in `.env.*` are public-browser values (obfuscation only, never real secrets). For real confidentiality, set `VITE_APP_SIGN_BFF=1` so signing happens in a server-side BFF/proxy and the browser never signs locally.

@@ -47,17 +47,37 @@ export interface LoginResult {
 
 /** 缓存公钥，避免每次登录都请求一次（服务重启后需要重新获取） */
 let cachedPolicy: PasswordPolicy | null = null
+/** 最近一次策略获取是否因网络/接口失败走了明文兜底（区别于「服务端明确关闭 RSA」） */
+let lastPolicyFetchFailed = false
+
+/**
+ * 最近一次 getPasswordPolicy 是否因获取失败而降级为明文。
+ * UI（登录页）可据此提示用户「加密策略获取失败，已使用明文」，
+ * 与「服务端明确返回 rsaEnabled=false」的正常关闭区分开。
+ */
+export function wasPasswordPolicyFetchFailed(): boolean {
+  return lastPolicyFetchFailed
+}
 
 /** 获取密码传输策略与 RSA 公钥 */
 export async function getPasswordPolicy(force = false): Promise<PasswordPolicy> {
   if (cachedPolicy && !force) return cachedPolicy
-  try {
-    const res = await get<PasswordPolicy>('/api/auth/public-key')
-    cachedPolicy = (res?.DS as PasswordPolicy) || {}
-  } catch {
-    // 接口不存在或网络异常时降级为明文提交，不阻断登录
-    cachedPolicy = { rsaEnabled: false, publicKey: null }
+  // 网络失败先重试一次，仍失败才降级为明文，避免瞬时抖动导致静默明文提交
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await get<PasswordPolicy>('/api/auth/public-key')
+      const policy = (res?.DS as PasswordPolicy) || {}
+      // 服务端明确返回关闭 RSA 属于正常策略，不算获取失败
+      lastPolicyFetchFailed = false
+      cachedPolicy = policy
+      return policy
+    } catch {
+      if (attempt === 1) break
+    }
   }
+  // 两次都失败：降级明文，但置位标志让 UI 能提示，不再「静默」降级
+  lastPolicyFetchFailed = true
+  cachedPolicy = { rsaEnabled: false, publicKey: null }
   return cachedPolicy
 }
 

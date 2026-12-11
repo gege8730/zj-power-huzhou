@@ -25,6 +25,22 @@ export function getWarningReleaseStatistics(params: { areaCode: string }) {
 }
 
 /**
+ * 浙江省范围生效的预警信号（含行业预警：地质 / 山洪 / 内涝 …）。
+ * POST 走带签名的公网 zjcloud-gw；返回的 DS 与 /api/warningNow 同源，
+ * 每条的经纬度信息在 info.area（polygon / circle / geocode），可直接用于地图落点。
+ *
+ * @param alarmType 类型编码；不传表示不限类型（一次取回全部灾种，前端再按灾种名分类）
+ */
+export function getEffectiveWarningSignals(params: {
+    alarmType?: number
+    inCludeCancel?: boolean
+    isChildren?: boolean
+    includeExternal?: boolean
+} = {}) {
+    return signedPost('/WARNING_SIGNAL/getEffectiveWarningSignals', params)
+}
+
+/**
  * 城镇天气数据文件列表（气象信息快报 / 电力中长期预报）。
  * 注意：接口虽是 POST，但参数必须放在 query 上，放 body 会报 -7002「模块不能为空」；
  * 签名里的 params 取同一组 query，body 为空串。
@@ -48,9 +64,13 @@ export function hzSmailDay(params: { type: string;}) {
 export function getDqByHz() {
     return get('/api/getDqByHz')
 }
-/**获取15天预报 */
-export function dayForecast(params: { lat: string;lon: string;}) {
-    return get('/api/dayForecast', params)
+/**七天预报：走带签名的公网 zjcloud-gw */
+export function getLongWea(params: { areaCode: string }) {
+    return signedPost(`${SIG_PREFIX}/getLongWea`, params)
+}
+/**七天预报（湖州市）：areaCode=330500 */
+export function getLongWeaHz() {
+    return getLongWea({ areaCode: '330500' })
 }
 /**获取雷达 */
 export function radarList(params: { begintime: string;endtime: string;}) {

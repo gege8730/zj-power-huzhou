@@ -17,6 +17,13 @@
     </div>
     <MapCore class="map-canvas" />
     <TemperatureLegend />
+    <!-- 刷新时保留旧网格：整列 v-loading 不触发，这里给一个不遮挡地图的轻提示 -->
+    <div v-if="showUpdating" class="map-updating-indicator">更新中…</div>
+    <!-- 无数据且非加载/异常态时给出空状态，避免只显示空地图无从判断 -->
+    <div v-if="showEmptyState" class="map-empty-state">
+      <span>暂无数据</span>
+      <small>请选择要素或调整时间后重试</small>
+    </div>
     <div v-if="store.isConvectionMode && store.mapRenderData.convectionData" class="convection-risk-legend">
       <div class="convection-risk-title">风险<br>等级</div>
       <div class="convection-risk-item high">红色风险</div>
@@ -25,14 +32,26 @@
     </div>
 
     <div class="map-bottom-tabs">
-      <template v-if="store.isConvectionRiskFactor">
-        <button class="mini-tab" :class="{ active: store.productMode === 'live' }" type="button" @click="store.setProductMode('live')">0-2h（实况）</button>
-        <button class="mini-tab" :class="{ active: store.productMode === 'forecast' }" type="button" @click="store.setProductMode('forecast')">0-24h（预报）</button>
-      </template>
-      <template v-else>
-        <button class="mini-tab" :class="{ active: store.isConvectionMode || store.productMode === 'live' }" type="button" @click="!store.isConvectionMode && store.setProductMode('live')">{{ liveTabLabel }}</button>
-        <button v-if="!store.isConvectionMode" class="mini-tab" :class="{ active: store.productMode === 'forecast' }" type="button" @click="store.setProductMode('forecast')">预报</button>
-      </template>
+      <Transition name="tab-fade" mode="out-in">
+        <div class="tab-group" :key="store.isConvectionRiskFactor ? 'risk' : 'normal'">
+          <template v-if="store.isConvectionRiskFactor">
+            <button class="mini-tab" :class="{ active: store.productMode === 'live' }" type="button" @click="store.setProductMode('live')">0-2h（实况）</button>
+            <button class="mini-tab" :class="{ active: store.productMode === 'forecast' }" type="button" @click="store.setProductMode('forecast')">0-24h（预报）</button>
+          </template>
+          <template v-else>
+            <button
+              class="mini-tab"
+              :class="{ active: store.isConvectionMode || store.productMode === 'live' }"
+              type="button"
+              :disabled="store.isConvectionMode"
+              @click="!store.isConvectionMode && store.setProductMode('live')"
+            >
+              {{ liveTabLabel }}
+            </button>
+            <button v-if="!store.isConvectionMode" class="mini-tab" :class="{ active: store.productMode === 'forecast' }" type="button" @click="store.setProductMode('forecast')">预报</button>
+          </template>
+        </div>
+      </Transition>
       <!-- <div class="datepicker-wrapper">
         <el-date-picker
           v-model="baseTimeModel"
@@ -59,9 +78,28 @@ import TemperatureLegend from './TemperatureLegend.vue'
 import MapCore from './MapCore.vue'
 import TimeAxis from './TimeAxis.vue'
 import WeatherWarningNotice from './WeatherWarningNotice.vue'
-import { useMapStore } from '@/store'
+import { useLayerToolbarStore, useMapStore } from '@/store'
 
 const store = useMapStore()
+const layerToolbarStore = useLayerToolbarStore()
+
+/** 保留旧网格刷新中的轻提示：整列 v-loading 被 isGridStale 抑制，用这里告诉用户数据正在更新 */
+const showUpdating = computed(
+  () => !store.mapRenderData.loading
+    && (store.isGridStale || layerToolbarStore.anyLayerLoading)
+    && !store.mapRenderData.error,
+)
+
+/** 无网格/无风险数据且非加载、非错误态时展示空状态。
+ *  首次取数完成前不显示，避免冷启动先闪一下「暂无数据」再出图。 */
+const showEmptyState = computed(() => store.hasLoadedOnce
+  && !store.mapRenderData.loading
+  && !store.mapRenderData.error
+  && !store.isGridStale
+  && !layerToolbarStore.anyLayerLoading
+  && !store.mapRenderData.gridData
+  && !store.mapRenderData.convectionData
+  && !store.mapRenderData.radarImageUrl)
 
 /** 强对流专题只有一个底部标签：实况类选项显示“实况”，要素/概率/确定性预报选项显示“预报” */
 const liveTabLabel = computed(() => (store.isConvectionForecastOption ? '预报' : '实况'))
@@ -112,7 +150,10 @@ const props = defineProps<{
    顶部留白（原 .control-groups 的 top: 4.3%）用 ::before 占位：百分比 padding 会按宽度算，
    flex-basis 才是按高度算，和原来的 top 百分比同一基准。 */
 .left-stack {
-  --left-stack-gap: clamp(0.5rem, 1.7vh, 1.05rem);
+  --left-stack-gap: 0;
+  /* 图层控制组与「功能选择」共用同一宽度：两者左边缘由 flex 流对齐，
+     宽度一致才能让右边缘也齐平（之前各写一套 clamp，右边会差十几像素） */
+  --left-stack-width: clamp(8.5rem, 10.7vw, 10.2rem);
   position: absolute;
   inset: 0;
   display: flex;
@@ -269,6 +310,16 @@ const props = defineProps<{
   z-index: 7;
 }
 
+.tab-group {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.mini-tab:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .mini-tab {
   height: clamp(1.8rem, 2.4vh, 1.8rem);
   min-width: 6.2rem;
@@ -309,6 +360,55 @@ const props = defineProps<{
 
 .datepicker-wrapper :deep(.el-input__inner) {
   color: #dff8ff !important;
+}
+
+/* 刷新时保留旧网格的轻提示：不遮挡地图、不拦截指针 */
+.map-updating-indicator {
+  position: absolute;
+  left: 50%;
+  top: 0.6rem;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 0.18rem 0.6rem;
+  border: 1px solid rgba(31, 173, 255, 0.55);
+  border-radius: 0.9rem;
+  background: rgba(0, 30, 60, 0.68);
+  color: #dff8ff;
+  font-size: clamp(0.66rem, 0.7vw, 0.82rem);
+  letter-spacing: 0.05em;
+  pointer-events: none;
+}
+
+.map-empty-state {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  color: rgba(223, 248, 255, 0.82);
+  font-size: clamp(0.8rem, 0.9vw, 1rem);
+  text-shadow: 0 0 0.3rem rgba(0, 12, 32, 0.9);
+  pointer-events: none;
+}
+
+.map-empty-state small {
+  font-size: clamp(0.66rem, 0.7vw, 0.8rem);
+  color: rgba(223, 248, 255, 0.58);
+}
+
+/* 底部产品模式标签切换淡入淡出：只动透明度，不触发地图重绘 */
+.tab-fade-enter-active,
+.tab-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.tab-fade-enter-from,
+.tab-fade-leave-to {
+  opacity: 0;
 }
 
 /* loading 遮罩半透明 */

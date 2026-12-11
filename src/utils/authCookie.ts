@@ -35,26 +35,41 @@ export function isAuthExpiredMessage(message: string): boolean {
   return /登录已过期|登录凭证已失效|登录凭证已过期|未登录/.test(message)
 }
 
-/** 清除所有登录相关 Cookie（含当前文档中实际存在的同名 Cookie） */
+/** 本轮 401 爆发是否已清过 Cookie；跳转会整页 reload，模块状态随之重置 */
+let clearInFlight = false
+
+/**
+ * 清除所有登录相关 Cookie（含当前文档中实际存在的同名 Cookie）。
+ * 只读一次 document.cookie，且仅对实际存在的 Cookie 写过期，避免 45+ 次无效写入；
+ * 同一轮爆发内重复调用直接跳过。
+ */
 export function clearAuthCookie() {
   if (typeof document === 'undefined') return
-
-  const names = new Set<string>(AUTH_COOKIE_NAMES)
-  document.cookie.split(';').forEach((item) => {
-    const eq = item.indexOf('=')
-    if (eq > 0) {
-      const name = item.slice(0, eq).trim()
-      if (name) names.add(name)
-    }
-  })
-
-  for (const name of names) {
-    for (const domain of AUTH_COOKIE_DOMAINS) {
-      for (const path of AUTH_COOKIE_PATHS) {
-        const domainAttr = domain ? `; Domain=${domain}` : ''
-        document.cookie = `${name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=${path}${domainAttr}`
+  if (clearInFlight) return
+  clearInFlight = true
+  try {
+    const present = new Set<string>()
+    document.cookie.split(';').forEach((item) => {
+      const eq = item.indexOf('=')
+      if (eq > 0) {
+        const name = item.slice(0, eq).trim()
+        if (name) present.add(name)
+      }
+    })
+    // 只在 Cookie 实际存在时才按 Domain + Path 组合写过期
+    for (const name of AUTH_COOKIE_NAMES) {
+      if (!present.has(name)) continue
+      for (const domain of AUTH_COOKIE_DOMAINS) {
+        for (const path of AUTH_COOKIE_PATHS) {
+          const domainAttr = domain ? `; Domain=${domain}` : ''
+          document.cookie = `${name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=${path}${domainAttr}`
+        }
       }
     }
+  } finally {
+    // 同步写完后立刻复位：真正的爆发去重由两个 axios 客户端的 single-flight 负责；
+    // 这里只防止单次同步调用内的重复工作，避免后续正常退出登录清不掉 Cookie。
+    clearInFlight = false
   }
 }
 

@@ -13,7 +13,7 @@
           <span class="warn-switch-knob"></span>
         </button>
       </div>
-      <button type="button" class="warn-list-btn" @click="emit('open-list')">预警列表</button>
+      <button type="button" class="warn-list-btn" @click="openDetail()">预警列表</button>
     </div>
 
     <div class="warn-tabs">
@@ -34,17 +34,47 @@
     <div class="warn-table">
       <div class="warn-rows custom-scrollbar">
         <div v-for="row in matrixRows" :key="row.name" class="warn-row">
-          <span class="warn-type">
+          <!-- 点灾种名：直接调起该灾种的第一条预警信号详情 -->
+          <button
+            type="button"
+            class="warn-type"
+            :disabled="!row.count"
+            :title="row.count ? `查看${row.name}预警信号详情` : row.name"
+            @click="openDetail(row.name)"
+          >
             <img v-if="row.icon" class="warn-row-icon" :src="row.icon" :alt="row.name" />
             <span class="warn-row-name">{{ row.name }}</span>
-          </span>
-          <span
-            v-for="cell in row.cells"
-            :key="cell.key"
-            class="warn-count"
-            :class="[`is-${cell.key}`, { 'is-filled': cell.count > 0, 'is-focus': activeTab === cell.key }]"
-          >
-            {{ cell.count }}
+          </button>
+          <span v-for="cell in row.cells" :key="cell.key" class="warn-count-cell">
+            <el-popover
+              placement="top"
+              trigger="hover"
+              :width="300"
+              :disabled="cell.count <= 0 || !cell.areas.length"
+              popper-class="warn-area-popover"
+            >
+              <template #reference>
+                <!-- 点数量：直接调起该「灾种 + 等级」的预警信号详情 -->
+                <button
+                  type="button"
+                  class="warn-count"
+                  :class="[`is-${cell.key}`, { 'is-filled': cell.count > 0, 'is-focus': activeTab === cell.key }]"
+                  :disabled="cell.count <= 0"
+                  :aria-label="`${row.name}${cell.name} ${cell.count} 条，点击查看详情`"
+                  @click="openDetail(row.name, cell.key)"
+                >
+                  {{ cell.count }}
+                </button>
+              </template>
+              <div class="warn-area-title">{{ row.name }}{{ cell.name }}</div>
+              <div class="warn-area-table">
+                <div class="warn-area-head"><span>市</span><span>区县</span></div>
+                <div v-for="group in cell.areas" :key="group.city" class="warn-area-row">
+                  <span>{{ group.city }}</span>
+                  <span>{{ group.counties.join('、') }}</span>
+                </div>
+              </div>
+            </el-popover>
           </span>
         </div>
         <div v-if="!matrixRows.length" class="warn-empty">{{ emptyText }}</div>
@@ -55,6 +85,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import BasePanel from '../common/BasePanel.vue'
 import type { WarningTab, WarningSummaryRow } from '../../types/dashboard'
 import { useWarningStore } from '@/store'
@@ -95,6 +126,26 @@ const props = withDefaults(
   },
 )
 const activeTab = ref('all')
+
+/**
+ * 直接调起「预警信号详情」弹窗（与地图上方预警图标同一个弹窗）。
+ * 传灾种名 + 等级列 key 时定位到对应那条预警；匹配不到先强制刷新一次数据再试，
+ * 仍然没有生效预警才提示并退回"打开预警列表"。
+ */
+const openDetail = async (name?: string, severity?: string) => {
+  if (warningStore.openWarningDetail({ name, severity })) return
+  // 面板数据来自首页那一次 warnNow，预警详情用的是 warningStore 自己那份请求，
+  // 两者可能不同步（store 还没回来 / 缓存里是空数组）。先强制刷新一次再试，
+  // 避免"面板上有数字、点下去却没反应"。
+  try {
+    await warningStore.refreshWarnings()
+  } catch {
+    // 刷新失败按"没有生效预警"处理，下面的提示已经能说明状态
+  }
+  if (warningStore.openWarningDetail({ name, severity })) return
+  ElMessage.info('当前暂无生效预警')
+  emit('open-list')
+}
 
 const tabs = computed(() => props.tabItems)
 
@@ -176,15 +227,26 @@ const matrixRows = computed(() => {
   const severityRows = props.severityRows ?? {}
   const inTab = (name: string) =>
     current === 'all' || (severityRows[current] ?? []).some((item) => item.name === name)
-  return props.rowItems.filter((row) => inTab(row.name)).map((row) => ({
-    name: row.name,
-    // 本地预警信号图标优先（9 个灾种齐全），未收录的灾种再回退接口返回的图标
-    icon: resolveLocalIcon(row.name) || row.icon || '',
-    cells: SEVERITY_COLUMNS.map((column) => ({
-      key: column.key,
-      count: (severityRows[column.key] ?? []).find((item) => item.name === row.name)?.count ?? 0,
-    })),
-  }))
+  return props.rowItems.filter((row) => inTab(row.name)).map((row) => {
+    const cells = SEVERITY_COLUMNS.map((column) => {
+      // 悬浮汇总跟着格子走：悬「霜冻·蓝」只看蓝色霜冻影响的市/区县，而不是该灾种全量
+      const hit = (severityRows[column.key] ?? []).find((item) => item.name === row.name)
+      return {
+        key: column.key,
+        name: column.name,
+        count: hit?.count ?? 0,
+        areas: hit?.areas ?? row.areas ?? [],
+      }
+    })
+    return {
+      name: row.name,
+      // 本地预警信号图标优先（9 个灾种齐全），未收录的灾种再回退接口返回的图标
+      icon: resolveLocalIcon(row.name) || row.icon || '',
+      // 行总数 = 该灾种四个等级的条数之和，用于判断灾种名是否可点
+      count: cells.reduce((sum, cell) => sum + cell.count, 0),
+      cells,
+    }
+  })
 })
 
 const emptyText = computed(() => {
@@ -366,11 +428,34 @@ const emptyText = computed(() => {
   border: 1px solid rgba(42, 130, 220, 0.35);
 }
 
+/* 灾种名本身是按钮（点击调起预警信号详情），所以要把按钮默认样式全部清掉 */
 .warn-type {
   display: flex;
   align-items: center;
   gap: clamp(0.22rem, 0.35vw, 0.42rem);
   min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.warn-type:disabled {
+  cursor: default;
+}
+
+.warn-type:not(:disabled):hover .warn-row-name {
+  color: #7fd4ff;
+  text-decoration: underline;
+  text-underline-offset: 0.18rem;
+}
+
+.warn-type:focus-visible {
+  outline: 1px solid rgba(126, 212, 255, 0.9);
+  outline-offset: 0.1rem;
 }
 
 .warn-row-icon {
@@ -390,16 +475,39 @@ const emptyText = computed(() => {
 }
 
 /* 数值格：0 条用浅灰字，有预警的按等级上色块（与设计稿一致） */
-.warn-count {
+.warn-count-cell {
   justify-self: center;
+  display: flex;
+}
+
+.warn-count {
   min-width: clamp(1.5rem, 1.75vw, 2.05rem);
   padding: 0.05rem 0.2rem;
+  border: none;
+  background: none;
   color: rgba(223, 248, 255, 0.62);
+  font: inherit;
   font-size: clamp(0.8rem, 0.95vw, 1.15rem);
   font-weight: 600;
   line-height: 1.25;
   text-align: center;
   border-radius: 0.14rem;
+  cursor: pointer;
+}
+
+/* 0 条的格子不可点，保持原来的浅灰观感 */
+.warn-count:disabled {
+  cursor: default;
+}
+
+.warn-count.is-filled:hover {
+  filter: brightness(1.2);
+  box-shadow: 0 0 0.55rem rgba(126, 212, 255, 0.75);
+}
+
+.warn-count:focus-visible {
+  outline: 1px solid rgba(126, 212, 255, 0.9);
+  outline-offset: 0.12rem;
 }
 
 .warn-count.is-filled {
@@ -452,5 +560,53 @@ const emptyText = computed(() => {
   gap: 0;
   padding: clamp(0.4rem, 0.6vh, 0.55rem) clamp(0.62rem, 0.68vw, 0.8rem);
   overflow: hidden;
+}
+
+.warn-area-popover.el-popper {
+  /* 弹层用 teleport 挂到 body，不在 .warning-body 内，必须显式给不透明背景与可见性 */
+  background: linear-gradient(180deg, rgba(6, 32, 70, 1), rgba(4, 22, 52, 1)) !important;
+  border: 1px solid rgba(70, 150, 230, 0.6);
+  color: #dfeeff;
+  opacity: 1 !important;
+  box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.5);
+}
+
+.warn-area-popover.el-popper .el-popper__arrow::before {
+  background: rgba(6, 32, 70, 0.98);
+  border-color: rgba(70, 150, 230, 0.6);
+}
+
+.warn-area-popover .el-popover__title {
+  color: #fff;
+}
+
+.warn-area-title {
+  margin-bottom: 0.4rem;
+  color: #fff;
+  font-size: clamp(0.8rem, 0.85vw, 0.98rem);
+  font-weight: 700;
+}
+
+.warn-area-table {
+  border-top: 1px solid rgba(90, 160, 230, 0.3);
+}
+
+.warn-area-head,
+.warn-area-row {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  gap: 0.3rem;
+  padding: 0.28rem 0;
+  border-bottom: 1px solid rgba(90, 160, 230, 0.22);
+  font-size: clamp(0.72rem, 0.78vw, 0.9rem);
+  line-height: 1.4;
+}
+
+.warn-area-head {
+  color: rgba(160, 210, 255, 0.85);
+}
+
+.warn-area-row span:last-child {
+  overflow-wrap: anywhere;
 }
 </style>

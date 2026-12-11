@@ -61,11 +61,20 @@ export interface WarningSummaryTab {
   count: number
 }
 
+export interface WarningAreaGroup {
+  city: string
+  counties: string[]
+  /** 该地市命中的预警条数，悬浮汇总里跟在市名后展示 */
+  count?: number
+}
+
 export interface WarningSummaryRow {
   name: string
   count: number
   /** 实时预警接口返回的图标地址；缺省时用本地兜底图标 */
   icon?: string
+  /** 该行预警影响的市/区县汇总（带条数），用于悬浮展示 */
+  areas?: WarningAreaGroup[]
 }
 
 export interface WarningSummary {

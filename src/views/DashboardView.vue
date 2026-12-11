@@ -39,8 +39,10 @@ import RightSidebar from '../components/right/RightSidebar.vue'
 import PdfPreviewDialog from '../components/common/PdfPreviewDialog.vue'
 import rawMock from '../mock/dashboard.json'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
-import { getTimeList, hzSmailDay, getDqByHz, dayForecast, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics } from '@/api/weather'
+import { getTimeList, hzSmailDay, getDqByHz, getLongWeaHz, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics } from '@/api/weather'
 import type { DashboardMock, MaterialFile } from '../types/dashboard'
+import { summarizeWarningAreas } from '@/utils/warningArea'
+import type { WarningAreaSource } from '@/utils/warningArea'
 import { ElMessage } from 'element-plus'
 import { useLayoutStore, useMapStore, useLayerToolbarStore, useWarningStore } from '@/store'
 import dayjs from 'dayjs'
@@ -59,9 +61,77 @@ const mediumForecastText = ref('')
 /** 短临/短期两个面板各自接口返回的更新时间 */
 const shortUpdateTime = ref('')
 const mediumUpdateTime = ref('')
+/** 把接口长句（如「阴有时有小雨」「下午到夜里中雨」）归一为短天气现象词，避免面板列内换行挤压 */
+function normalizeWeatherText(text: string): string {
+  const t = String(text || '')
+  if (t.includes('雷')) return '雷阵雨'
+  if (t.includes('暴雨')) return '暴雨'
+  if (t.includes('大雨')) return '大雨'
+  if (t.includes('中雨')) return '中雨'
+  if (t.includes('小雨')) return '小雨'
+  if (t.includes('雨')) return '小雨'
+  if (t.includes('雪')) return '雪'
+  if (t.includes('雾')) return '雾'
+  if (t.includes('霾')) return '霾'
+  if (t.includes('阴')) return '阴'
+  if (t.includes('多云')) return '多云'
+  if (t.includes('晴')) return '晴'
+  return t.trim().slice(0, 4) || '多云'
+}
+/** 风向长句（如「西北风到偏东风」「偏东风转东北风」）归一为单个短风向，避免列内挤压 */
+function normalizeWindText(text: string): string {
+  const t = String(text || '').trim()
+  if (!t) return ''
+  const m = t.match(/偏?[东西南北]{1,2}风|[东西南北]{1,2}风/)
+  return m ? m[0] : t.split(/[转到，,]/)[0].trim().slice(0, 4)
+}
+/** 天气文字 -> 中国气象 ww 代码，用于本地生成图标 URL */
+function weatherIconCode(text: string): number {
+  const t = normalizeWeatherText(text)
+  if (t.includes('雷')) return 4
+  if (t.includes('暴雨')) return 10
+  if (t.includes('大雨')) return 9
+  if (t.includes('中雨')) return 8
+  if (t.includes('小雨')) return 7
+  if (t.includes('雨')) return 7
+  if (t.includes('雪')) return 11
+  if (t.includes('雾')) return 15
+  if (t.includes('霾')) return 18
+  if (t.includes('阴')) return 2
+  if (t.includes('多云')) return 1
+  if (t.includes('晴')) return 0
+  return 1
+}
+/** 按天气文字与时段生成 smart.zj121.com 图标 URL（与 mock 图标体系一致） */
+function weatherIconUrl(text: string, period: 'day' | 'night'): string {
+  const folder = period === 'day' ? '08' : '20'
+  return `https://smart.zj121.com/static/ww_icons/fcst_ruler/type5/${folder}/${weatherIconCode(text)}.png`
+}
 const pdfPreviewVisible = ref(false)
 const previewFile = ref<MaterialFile | null>(null)
 let timelineRequestSerial = 0
+/** 场景/要素切换 watcher 的请求序号：避免旧 watcher 的异步结果覆盖新选择 */
+let watcherRequestSerial = 0
+
+/**
+ * 轻量防抖：仓库暂无 src/utils/asyncUtils.ts，按约定在此文件内本地实现。
+ * 若后续其他 agent 创建了共享 debounce，可替换为 import { debounce } from '@/utils/asyncUtils'。
+ */
+function debounce<T extends (...args: any[]) => void>(fn: T, wait: number) {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const debounced = (...args: Parameters<T>) => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      fn(...args)
+    }, wait)
+  }
+  debounced.cancel = () => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
+  return debounced
+}
 
 interface TyphoonReportItem {
   fileName?: string
@@ -310,26 +380,39 @@ function getDurationHours(duration: string) {
   return 1
 }
 
+/** 把 Promise 收敛成 allSettled 的单条结果，便于按需补拉时复用同一套分支判断 */
+const settle = async <T>(task: Promise<T>) => {
+  try {
+    return { status: 'fulfilled' as const, value: await task }
+  } catch (reason) {
+    return { status: 'rejected' as const, reason }
+  }
+}
+
 /** 初始化应用数据：相似日、短期预报、15天预报、当前预警 */
 const initAppData = async () => {
   try {
-    // 并行请求所有初始化数据
-    const [similarRes, dqRes, forecastRes, typhoonReportRes, threeHourRes, shortWeaRes, impWeaRes, warnStatRes, warnNowRes] = await Promise.allSettled([
+    // 并行请求所有初始化数据。
+    // getWarningReleaseStatistics 实测稳定 2s 以上（其余接口 30~500ms），且只在
+    // 「当前预警」接口失败时用于兜底统计，因此移出首屏并发，改到下面的失败分支按需补拉，
+    // 不再让一个兜底接口拖慢整块面板数据的返回。
+    const [similarRes, dqRes, forecastRes, typhoonReportRes, threeHourRes, shortWeaRes, impWeaRes, warnNowRes] = await Promise.allSettled([
       hzSmailDay({ type: 'month' }),
       getDqByHz(),
-      dayForecast({ lat: '30.894408', lon: '120.086728' }),
+      getLongWeaHz(),
       getTyphoonReportList(),
       getThreeHourWea({ areaCode: '330500' }),
       getShortWea({ areaCode: '330500' }),
       getImpWea({ areaCode: '330500' }),
-      getWarningReleaseStatistics({ areaCode: '330500' }),
       // 与地图上方预警图标同一份数据源（同一 area），保证面板与图标的条数、灾种一致
       warningStore.loadWarnings(),
       fetchWaringData()
     ])
-    console.log('similarRes:', similarRes)
-    console.log('dqRes:', dqRes)
-    console.log('forecastRes:', forecastRes)
+    if (import.meta.env.DEV) {
+      console.log('similarRes:', similarRes)
+      console.log('dqRes:', dqRes)
+      console.log('forecastRes:', forecastRes)
+    }
 
     // 相似日数据（跳过第一条当日数据，取后面3条）
     if (similarRes.status === 'fulfilled' && similarRes.value?.DS) {
@@ -363,11 +446,59 @@ const initAppData = async () => {
       console.warn('获取短期预报失败:', (dqRes as PromiseRejectedResult).reason)
     }
 
-    // 15天预报（取前7天）
-    if (forecastRes.status === 'fulfilled' && forecastRes.value?.DS) {
-      initData.value.forecastDays = (forecastRes.value.DS as any[]).slice(0, 7)
+    // 七天预报 getLongWea：接口字段（date/wea/…）与 WeeklyForecastPanel 所需字段不同，需归一化
+    if (forecastRes.status === 'fulfilled') {
+      const payload = forecastRes.value as any
+      const arr = Array.isArray(payload?.DS) ? payload.DS : Array.isArray(payload) ? payload : null
+      if (arr?.length) {
+        if (import.meta.env.DEV) console.log('getLongWea 原始 DS:', arr)
+        initData.value.forecastDays = arr.slice(0, 7).map((item: any) => {
+          const rawDate = String(item.date ?? item.time ?? item.datetime ?? '')
+          const time = rawDate.replace(/\//g, '-')
+          const rawWea = String(item.wea ?? item.weather ?? '')
+          const cleanWea = rawWea
+            .replace(/^(今天|明天|后天|当日|次日)[,，]?\s*/, '')
+            .replace(/^(上午|下午|夜间|晚上|白天|早晨|傍晚)\s*/, '')
+          const normSeg = (v: string) => v.replace(/^(上午|下午|夜里|夜间|晚上|白天|早晨|傍晚|下午到夜里|今天|明天|后天|当日|次日)[，,]?\s*/g, '').trim()
+          const weaParts = cleanWea.split(/转|，|,/).map(normSeg).filter(Boolean)
+          const weaText = weaParts.join('转') || String(item.ww01cn ?? '')
+          const dayWeather = item.ww01cn ?? weaParts[0] ?? weaText
+          const nightWeather = item.ww02cn ?? weaParts[1] ?? weaParts[0] ?? weaText
+          const tempValues: number[] = []
+          for (const v of Object.values(item)) {
+            if (typeof v !== 'string' && typeof v !== 'number') continue
+            const s = String(v)
+            for (const m of s.matchAll(/(-?\d+(?:\.\d+)?)\s*[~～\-—/至到]\s*(-?\d+(?:\.\d+)?)\s*(?:℃|度)/g)) {
+              tempValues.push(Number(m[1]), Number(m[2]))
+            }
+            for (const m of s.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:℃|度)/g)) tempValues.push(Number(m[1]))
+          }
+          const readNum = (...keys: string[]) => {
+            for (const key of keys) {
+              const v = item[key]
+              if (v !== undefined && v !== null && v !== '') return Number(v) || 0
+            }
+            return 0
+          }
+          return {
+            ...item,
+            weekDay: item.weekDay ?? item.week ?? ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dayjs(time).day()],
+            time,
+            ww01cn: normalizeWeatherText(dayWeather),
+            ww02cn: normalizeWeatherText(nightWeather),
+            wd02cn: normalizeWindText(item.wd02cn ?? item.windDir ?? weaParts[weaParts.length - 1] ?? ''),
+            ws02cn: item.ws02cn ?? item.windSpeed ?? '',
+            ww01IconUrl: weatherIconUrl(dayWeather, 'day'),
+            ww02IconUrl: weatherIconUrl(nightWeather, 'night'),
+            tmax: readNum('tmax', 'TMAX', 'maxTemp', 'tempMax', 'highest', 'high', 'max') || (tempValues.length ? Math.max(...tempValues) : 0),
+            tmin: readNum('tmin', 'TMIN', 'minTemp', 'tempMin', 'lowest', 'low', 'min') || (tempValues.length ? Math.min(...tempValues) : 0),
+          }
+        })
+      } else {
+        console.warn('getLongWea 返回数据为空或格式不符:', payload)
+      }
     } else {
-      console.warn('获取15天预报失败:', (forecastRes as PromiseRejectedResult).reason)
+      console.warn('获取七天预报失败:', (forecastRes as PromiseRejectedResult).reason)
     }
     if (typhoonReportRes.status === 'fulfilled' && Array.isArray(typhoonReportRes.value?.DS)) {
       const files = mapTyphoonReportFiles(typhoonReportRes.value.DS as TyphoonReportItem[])
@@ -422,7 +553,7 @@ const initAppData = async () => {
       const ds = impWeaRes.value.DS as any
       const content = String(ds?.content || '').trim()
       const text = content.replace(/\r?\n/g, ' ')
-      initData.value.importantInfoText = text || '当前无预报'
+      initData.value.importantInfoText = text || '当前无重要气象信息'
       if (!text) {
         console.warn('重要气象信息接口 content 为空，显示当前无预报')
       }
@@ -442,7 +573,7 @@ const initAppData = async () => {
       const severityKey: Record<string, string> = { Red: 'red', Orange: 'orange', Yellow: 'yellow', Blue: 'blue' }
       const severityCount: Record<string, number> = { red: 0, orange: 0, yellow: 0, blue: 0 }
       /** 灾种汇总：all 是全量，其余按影响程度分组 */
-      const buckets: Record<string, Record<string, { count: number; icon: string }>> = {
+      const buckets: Record<string, Record<string, { count: number; icon: string; sources: WarningAreaSource[] }>> = {
         all: {},
         red: {},
         orange: {},
@@ -455,17 +586,31 @@ const initAppData = async () => {
         const name = readWarningName(item)
         if (!name) return
         const icon = String(item?.icon_url2 || item?.icon_url || '')
+        // 整条预警的区域信息一起带上：区划描述、行政区码、polygon/circle 都可能是唯一可用来源
+        const area = item?.info?.area ?? {}
+        const source: WarningAreaSource = {
+          areaDesc: area.areaDesc,
+          geocode: area.geocode,
+          polygon: area.polygon,
+          circle: area.circle,
+        }
         const targets = sev ? ['all', sev] : ['all']
         targets.forEach((bucketKey) => {
           const bucket = buckets[bucketKey]
-          if (!bucket[name]) bucket[name] = { count: 0, icon }
+          if (!bucket[name]) bucket[name] = { count: 0, icon, sources: [] }
           bucket[name].count += 1
           if (!bucket[name].icon && icon) bucket[name].icon = icon
+          bucket[name].sources.push(source)
         })
       })
-      const toRows = (bucket: Record<string, { count: number; icon: string }>) =>
+      const toRows = (bucket: Record<string, { count: number; icon: string; sources: WarningAreaSource[] }>) =>
         Object.entries(bucket)
-          .map(([name, info]) => ({ name, count: info.count, icon: info.icon || undefined }))
+          .map(([name, info]) => ({
+            name,
+            count: info.count,
+            icon: info.icon || undefined,
+            areas: summarizeWarningAreas(info.sources),
+          }))
           .sort((a, b) => b.count - a.count)
       initData.value.warningSummary = {
         tabs: [
@@ -483,24 +628,27 @@ const initAppData = async () => {
           blue: toRows(buckets.blue),
         },
       }
-    } else if (warnStatRes.status === 'fulfilled' && warnStatRes.value?.DS) {
-      // 接口异常时才回退历史累计发布数兜底（口径不同，仅保证面板不空）
-      console.warn('获取当前预警失败，回退历史发布统计:', (warnNowRes as PromiseRejectedResult).reason)
-      const list = ((warnStatRes.value.DS as any)?.dataList || []) as any[]
-      const city = list.find((item) => String(item?.name || '') === '市级') ?? list[0] ?? {}
-      const num = (field: string) => Number(city?.[field]) || 0
-      initData.value.warningSummary = {
-        tabs: [
-          { key: 'all', name: '全部预警', count: num('dataCount') },
-          { key: 'red', name: '红色预警', count: num('redCountNum') },
-          { key: 'orange', name: '橙色预警', count: num('orangeCountNum') },
-          { key: 'yellow', name: '黄色预警', count: num('yellowCountNum') },
-          { key: 'blue', name: '蓝色预警', count: num('blueCountNum') },
-        ],
-        rows: [],
-      }
     } else {
-      console.warn('获取预警发布统计失败:', (warnStatRes as PromiseRejectedResult).reason)
+      // 当前预警接口异常时才回退历史累计发布数兜底（口径不同，仅保证面板不空）
+      console.warn('获取当前预警失败，回退历史发布统计:', (warnNowRes as PromiseRejectedResult).reason)
+      const warnStatRes = await settle(getWarningReleaseStatistics({ areaCode: '330500' }))
+      if (warnStatRes.status === 'fulfilled' && warnStatRes.value?.DS) {
+        const list = ((warnStatRes.value.DS as any)?.dataList || []) as any[]
+        const city = list.find((item) => String(item?.name || '') === '市级') ?? list[0] ?? {}
+        const num = (field: string) => Number(city?.[field]) || 0
+        initData.value.warningSummary = {
+          tabs: [
+            { key: 'all', name: '全部预警', count: num('dataCount') },
+            { key: 'red', name: '红色预警', count: num('redCountNum') },
+            { key: 'orange', name: '橙色预警', count: num('orangeCountNum') },
+            { key: 'yellow', name: '黄色预警', count: num('yellowCountNum') },
+            { key: 'blue', name: '蓝色预警', count: num('blueCountNum') },
+          ],
+          rows: [],
+        }
+      } else {
+        console.warn('获取预警发布统计失败:', warnStatRes.status === 'rejected' ? warnStatRes.reason : '无数据')
+      }
     }
   } catch (e) {
     console.error('初始化应用数据失败:', e)
@@ -515,9 +663,17 @@ watch(currentScene, (next) => {
 }, { immediate: true })
 
 onMounted(async () => {
-  await initAppData()
-  await store.loadCurrentColorConfig()
+  // 面板数据（相似日 / 预报 / 预警 / 材料）与地图时间轴互不依赖：
+  // 之前等 Promise.all([initAppData(), loadCurrentColorConfig()]) 全部完成才拉时间轴，
+  // 地图首帧被最慢的面板接口拖住（实测「预警发布统计」单次 2s 以上）。
+  // 现在面板数据先并行跑起来，地图只等色标（渲染前置条件）就先出第一帧。
+  const panelData = initAppData()
+  const colorConfig = store.loadCurrentColorConfig()
+  // 强对流「风险」实况帧缺少数据时会回落到 initAppData 补拉的短临告警源，该场景仍需等它
+  if (store.isConvectionMode) await panelData
+  await colorConfig
   await fetchData()
+  void panelData
 })
 
 // 页面被 keep-alive 缓存后重新激活：切换场景时短临告警源会被清空，
@@ -525,21 +681,34 @@ onMounted(async () => {
 onActivated(() => {
   void fetchWaringData()
 })
-watch(() => store.scene, async (next) => {
-  initData.value.mapTitle = store.maptitle
-  // 离开强对流时短临告警源会被清空（setScene），回来要先补回来，
-  // 否则「风险·实况」没有兜底数据，时间轴会空
-  if (next === 'convection') await fetchWaringData()
-  // 场景切换会清空色标，回到常规场景必须重新拉一次，否则温度色标不回来
-  await store.loadCurrentColorConfig()
-  await fetchData()
+
+/**
+ * 场景切换 / 要素切换都会触发色标 + 时间轴重载。两类 watch 用同一条防抖链，
+ * 避免快速连续切换时重复请求；watcherRequestSerial 保证过期异步结果不覆盖当前选择。
+ * 保留 fetchData 内部的 requestSerial / isTimelineRequestCurrent 双重守卫。
+ */
+const debouncedReloadMapData = debounce(() => {
+  const serial = ++watcherRequestSerial
+  const sceneAtStart = store.scene
+  void (async () => {
+    initData.value.mapTitle = store.maptitle
+    // 离开强对流时短临告警源会被清空（setScene），回来要先补回来
+    if (sceneAtStart === 'convection') await fetchWaringData()
+    if (serial !== watcherRequestSerial) return
+    // 场景切换会清空色标，回到常规场景必须重新拉一次
+    await store.loadCurrentColorConfig()
+    if (serial !== watcherRequestSerial) return
+    await fetchData()
+  })()
+}, 120)
+
+watch(() => store.scene, () => {
+  debouncedReloadMapData()
 })
-watch(() => [store.currentSelection, store.productMode], async (newLabel) => {
-  console.log('当前选择的标签:', newLabel, store.timelineParams);
-  initData.value.mapTitle = store.maptitle
-  await store.loadCurrentColorConfig()
-  await fetchData()
-});
+watch(() => [store.currentSelection, store.productMode], (newLabel) => {
+  if (import.meta.env.DEV) { console.log('当前选择的标签:', newLabel, store.timelineParams) }
+  debouncedReloadMapData()
+})
 watch(() => store.maptitle, async (newLabel) => {
   initData.value.mapTitle = newLabel
 }, { immediate: true });

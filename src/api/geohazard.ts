@@ -1,18 +1,46 @@
+import { get } from '@/api/index'
 import type { HazardForecastResult } from '@/types/geohazard'
 import dayjs from 'dayjs'
 
 /**
  * 地质灾害气象风险预警（按日期取风险县列表）。
- *
- * 后端接口尚未提供，当前统一返回空数据 —— 页面按「当前暂无风险」状态渲染。
- * 接口就绪后把实现换成下面这行即可（axios 拦截器已统一处理登录态与错误提示）：
- *
- *   return get<HazardForecastResult>('/api/hazard/forecast', { date })
+ * 走轻量（无签名）客户端请求 GET /api/hazard/forecast?date=YYYY-MM-DD。
+ * 接口失败时降级为空风险列表 —— 页面有自己的「暂无风险」状态，不会崩。
  */
-export async function getHazardForecast(date: string): Promise<HazardForecastResult> {
+
+/** 最近一次拉取是否失败，UI 可在需要时据此区分「无风险」与「拉取失败」 */
+let lastFetchFailed = false
+
+/** 最近一次 getHazardForecast 是否因接口/网络失败而走了空数据兜底 */
+export function wasLastHazardForecastFailed(): boolean {
+  return lastFetchFailed
+}
+
+/** 空数据兜底（保留原有发布时间格式，页面无数据时也可正常展示） */
+function emptyForecast(date: string): HazardForecastResult {
   return {
     date,
     publishTime: `${dayjs(date).format('YYYY-MM-DD')} 16:00`,
     counties: [],
+  }
+}
+
+export async function getHazardForecast(date: string): Promise<HazardForecastResult> {
+  try {
+    const res = await get<HazardForecastResult>(
+      '/api/hazard/forecast',
+      { date },
+      { skipErrorHandler: true },
+    )
+    const data = res?.DS
+    if (data && Array.isArray(data.counties)) {
+      lastFetchFailed = false
+      return data
+    }
+    lastFetchFailed = true
+    return emptyForecast(date)
+  } catch {
+    lastFetchFailed = true
+    return emptyForecast(date)
   }
 }

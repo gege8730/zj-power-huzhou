@@ -39,6 +39,45 @@ const layoutStore = useLayoutStore()
 const mapContainer = ref<HTMLElement | null>(null);
 let zjqxMap: InstanceType<typeof ZJQXMap> | null = null;
 let resizeObserver: ResizeObserver | null = null;
+/** 组件内所有未自动回收的定时器/帧句柄，onUnmounted 时统一清理，避免卸载后仍回调 */
+const pendingTimeouts = new Set<number>()
+const pendingAnimationFrames = new Set<number>()
+
+/** 受跟踪的 setTimeout：回调执行后自动从集合移除 */
+const trackTimeout = (fn: () => void, delay: number) => {
+    const id = window.setTimeout(() => {
+        pendingTimeouts.delete(id)
+        fn()
+    }, delay)
+    pendingTimeouts.add(id)
+    return id
+}
+
+/** 受跟踪的 requestAnimationFrame：回调执行后自动从集合移除 */
+const trackAnimationFrame = (fn: FrameRequestCallback) => {
+    const id = window.requestAnimationFrame((time) => {
+        pendingAnimationFrames.delete(id)
+        fn(time)
+    })
+    pendingAnimationFrames.add(id)
+    return id
+}
+
+/** 时间轴拖动时自动站刷新的轻量防抖，避免每个刻度变化都触发一次接口 */
+let stationRefreshTimer: number | null = null
+const debouncedStationRefresh = () => {
+    if (stationRefreshTimer !== null) window.clearTimeout(stationRefreshTimer)
+    stationRefreshTimer = window.setTimeout(() => {
+        stationRefreshTimer = null
+        mapControlStore.refreshStationLayerVisible()
+        if (mapControlStore.autoStationEnabled) {
+            mapControlStore.loadStationDataByCurrentTime()
+        }
+    }, 120)
+}
+
+/** 整个组件内需要跨 setup 顶层与 onMounted 闭包共享的遮罩动画帧句柄 */
+let regionMaskAnimation = 0
 
 /**
  * 地图初始中心略微东移：地图画布是全屏铺满（比中间可视列宽得多），
@@ -173,8 +212,8 @@ const updateMapSize = () => {
 const updateMapSizeDuringLayoutTransition = () => {
     nextTick(() => {
         updateMapSize()
-        window.setTimeout(updateMapSize, 80)
-        window.setTimeout(updateMapSize, LAYOUT_TRANSITION_DURATION)
+        trackTimeout(updateMapSize, 80)
+        trackTimeout(updateMapSize, LAYOUT_TRANSITION_DURATION)
     })
 }
 
@@ -210,7 +249,7 @@ const applyFullscreenZoom = () => {
     nextTick(() => {
         updateMapSize()
         refreshMapView(true)
-        window.setTimeout(() => {
+        trackTimeout(() => {
             updateMapSize()
             refreshMapView(false)
         }, LAYOUT_TRANSITION_DURATION)
@@ -353,24 +392,25 @@ onMounted(async () => {
         }
         updateMapSizeDuringLayoutTransition()
 
-        // 先加载 geojson
-        const adminBoundary = await fetch(`${import.meta.env.VITE_APP_BASE_URL}/sample/huz.geojson`)
-            .then((res) => {
-                if (!res.ok) throw new Error(`Failed to load geojson: ${res.status}`);
-                return res.json() as Promise<ClipGeometryInput>;
-            });
-        const townBoundary = await fetch(TOWN_BOUNDARY_URL)
-            .then((res) => {
-                if (!res.ok) throw new Error(`Failed to load town geojson: ${res.status}`);
-                return res.json();
-            });
+        // 两个 geojson 互不依赖，并行拉取以避免串行等待叠加首屏耗时
+        const [adminBoundary, townBoundary] = await Promise.all([
+            fetch(`${import.meta.env.VITE_APP_BASE_URL}/sample/huz.geojson`)
+                .then((res) => {
+                    if (!res.ok) throw new Error(`Failed to load geojson: ${res.status}`);
+                    return res.json() as Promise<ClipGeometryInput>;
+                }),
+            fetch(TOWN_BOUNDARY_URL)
+                .then((res) => {
+                    if (!res.ok) throw new Error(`Failed to load town geojson: ${res.status}`);
+                    return res.json();
+                }),
+        ]);
 
         let layer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
         let visibilityValueLayer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
         let convectionTownLayer: ConvectionVectorLayer | null = null;
         let convectionOutlineLayer: ConvectionVectorLayer | null = null;
         let regionMaskLayer: ConvectionVectorLayer | null = null;
-        let regionMaskAnimation = 0;
         let outlineRegionKey: string | null = null;
         let cityOutlineFeatures: Feature[] = [];
 
@@ -752,15 +792,18 @@ onMounted(async () => {
             const targetLayer = regionMaskLayer;
             if (!targetLayer) return;
 
-            if (regionMaskAnimation) cancelAnimationFrame(regionMaskAnimation);
+            if (regionMaskAnimation) {
+                cancelAnimationFrame(regionMaskAnimation)
+                pendingAnimationFrames.delete(regionMaskAnimation)
+            }
             const start = targetLayer.getOpacity();
             const startTime = performance.now();
             const step = () => {
                 const progress = Math.min(1, (performance.now() - startTime) / REGION_MASK_FADE_DURATION);
                 targetLayer.setOpacity(start + (target - start) * progress);
-                if (progress < 1) regionMaskAnimation = requestAnimationFrame(step);
+                if (progress < 1) regionMaskAnimation = trackAnimationFrame(step);
             };
-            regionMaskAnimation = requestAnimationFrame(step);
+            regionMaskAnimation = trackAnimationFrame(step);
         };
 
         const updateRegionMask = (polygons: LonLatPolygon[]) => {
@@ -791,6 +834,7 @@ onMounted(async () => {
         const removeRegionMask = () => {
             if (regionMaskAnimation) {
                 cancelAnimationFrame(regionMaskAnimation);
+                pendingAnimationFrames.delete(regionMaskAnimation)
                 regionMaskAnimation = 0;
             }
             const map = getOpenLayersMap();
@@ -930,6 +974,8 @@ onMounted(async () => {
             const renderGridData = getRenderGridData(gridData)
 
             if (layer) {
+                // 复用已有图层，仅 update 数据/色标，避免每次 gridData 变化都 new ZJQXGridFieldLayer
+                // 触发整层移除重建（格点标注重排是这里最贵的一步）
                 layer.setOpacity(1)
                 layer.update({
                     data: renderGridData,
@@ -961,6 +1007,8 @@ onMounted(async () => {
             applyGridClip();
         };
 
+        // 网格/色标都是整体替换的对象，用引用比较即可；之前开了 deep: true，
+        // 真实 751×901 网格（约 67 万格点）每次切换都会把整个 v 数组逐值遍历一遍。
         watch(() => [
             store.mapRenderData.gridData,
             store.mapRenderData.colorConfig,
@@ -968,7 +1016,7 @@ onMounted(async () => {
             store.productMode,
         ], () => {
             updateGridLayer();
-        }, { immediate: true, deep: true });
+        }, { immediate: true });
 
         /** 雷电实况：地闪 + 云闪默认全开，落点跟随时间轴当前时次 */
         const renderLightningForLive = () => {
@@ -978,6 +1026,7 @@ onMounted(async () => {
             void mapControlStore.renderLightningLayer(ptime);
         };
 
+        // convectionData 同样是整体替换（各处都是直接赋值/置 null），引用比较足够
         watch(() => [
             store.isConvectionRiskView,
             store.mapRenderData.convectionData,
@@ -985,8 +1034,11 @@ onMounted(async () => {
             store.timeline.currentLabel?.filePath,
         ], () => {
             ensureConvectionLayers();
-        }, { immediate: true, deep: true });
+        }, { immediate: true });
 
+        // 填色/数值/裁剪/乡镇界开关都走 gridfield 图层的 opacity/clip 选项即时生效：
+        // OpenLayers 图层渲染在 canvas 上，透明度由库内部合成，外加 CSS transition 会与
+        // 其逐帧重绘冲突（动画期间出现闪屏或残留），因此保留即时切换、不引入 CSS 淡入淡出。
         watch(() => [mapControlStore.gridFillEnabled, mapControlStore.gridValueVisible], () => {
             applyGridControlOptions();
         }, { immediate: true });
@@ -1019,10 +1071,7 @@ onMounted(async () => {
             store.productMode,
             mapControlStore.autoStationEnabled,
         ], () => {
-            mapControlStore.refreshStationLayerVisible();
-            if (mapControlStore.autoStationEnabled) {
-                mapControlStore.loadStationDataByCurrentTime();
-            }
+            debouncedStationRefresh()
         }, { immediate: true });
 
         watch(() => store.isConvectionLightningLive, (live, wasLive) => {
@@ -1110,7 +1159,7 @@ watch(() => store.isConvectionMode, (isConvection) => {
 onActivated(() => {
     void nextTick(() => {
         updateMapSize();
-        window.requestAnimationFrame(() => updateMapSize());
+        trackAnimationFrame(() => updateMapSize());
     });
 });
 
@@ -1118,6 +1167,19 @@ onActivated(() => {
 onUnmounted(() => {
     resizeObserver?.disconnect();
     resizeObserver = null;
+    pendingTimeouts.forEach((id) => window.clearTimeout(id))
+    pendingTimeouts.clear()
+    pendingAnimationFrames.forEach((id) => window.cancelAnimationFrame(id))
+    pendingAnimationFrames.clear()
+    if (regionMaskAnimation) {
+        cancelAnimationFrame(regionMaskAnimation)
+        pendingAnimationFrames.delete(regionMaskAnimation)
+        regionMaskAnimation = 0
+    }
+    if (stationRefreshTimer !== null) {
+        window.clearTimeout(stationRefreshTimer)
+        stationRefreshTimer = null
+    }
     layerToolbarStore.clearActiveLayer();
     layerToolbarStore.setMap(null);
     mapControlStore.removeAllControlLayers();

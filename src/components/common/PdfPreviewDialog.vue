@@ -74,14 +74,20 @@
 
       <main class="pdf-viewer-wrap">
         <div class="pdf-viewer-body" v-loading="loading">
-          <iframe
-            v-if="previewSrc"
-            :key="previewKey"
-            class="pdf-frame"
-            :src="previewSrc"
-            title="PDF 预览"
-            @load="loading = false"
-          ></iframe>
+          <template v-if="previewSrc && !previewFailed">
+            <iframe
+              :key="previewKey"
+              class="pdf-frame"
+              :src="previewSrc"
+              title="PDF 预览"
+              @load="handleFrameLoad"
+              @error="handleFrameError"
+            ></iframe>
+          </template>
+          <div v-else-if="previewFailed" class="pdf-preview-error">
+            <span>预览加载失败，请重试</span>
+            <button class="pdf-retry-btn" type="button" @click="retryPreview">重试</button>
+          </div>
           <el-empty v-else description="暂无可预览文件" />
         </div>
       </main>
@@ -90,7 +96,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { MaterialFile } from '../../types/dashboard'
 
 const props = withDefaults(
@@ -112,6 +118,10 @@ const emit = defineEmits<{
 
 const pageSize = 9
 const loading = ref(false)
+/** iframe 一直没有触发 load（如跨域被拒、PDF 插件未就绪）时，超时后给出明确失败提示 */
+const previewFailed = ref(false)
+const PREVIEW_TIMEOUT_MS = 15000
+let previewTimer: number | undefined
 const currentPage = ref(1)
 const activeTabIndex = ref(0)
 const selectedFile = ref<MaterialFile | null>(null)
@@ -217,12 +227,51 @@ function syncActiveTab(file: MaterialFile | null) {
   if (index >= 0) activeTabIndex.value = index
 }
 
+/** 清除加载超时计时器（切换文件、load/error、关闭弹窗时都要调用） */
+function clearPreviewTimer() {
+  if (previewTimer !== undefined) {
+    window.clearTimeout(previewTimer)
+    previewTimer = undefined
+  }
+}
+
+/** 启动一次预览：重置失败态，并在 15s 未触发 load 时给出失败提示 */
+function startPreview() {
+  clearPreviewTimer()
+  previewFailed.value = false
+  loading.value = Boolean(previewSrc.value)
+  if (loading.value) {
+    previewTimer = window.setTimeout(() => {
+      if (!loading.value) return
+      loading.value = false
+      previewFailed.value = true
+    }, PREVIEW_TIMEOUT_MS)
+  }
+}
+
+function handleFrameLoad() {
+  clearPreviewTimer()
+  loading.value = false
+  previewFailed.value = false
+}
+
+function handleFrameError() {
+  clearPreviewTimer()
+  loading.value = false
+  previewFailed.value = true
+}
+
+function retryPreview() {
+  previewRevision.value += 1
+  startPreview()
+}
+
 function initSelectedFile(file: MaterialFile | null) {
   const nextFile = file || allFiles.value[0] || null
   selectedFile.value = nextFile
   syncActiveTab(selectedFile.value)
   previewRevision.value += 1
-  loading.value = Boolean(nextFile?.pdfUrl || nextFile?.filePath)
+  startPreview()
 
   nextTick(() => {
     currentPage.value = findPageByFile(selectedFile.value)
@@ -237,6 +286,8 @@ function handleTabChange(index: number) {
     const nextFile = tabFiles.value[0] || null
     if (!tabFiles.value.length) {
       selectedFile.value = null
+      clearPreviewTimer()
+      previewFailed.value = false
       loading.value = false
       return
     }
@@ -250,7 +301,7 @@ function handleTabChange(index: number) {
 function selectFile(file: MaterialFile) {
   selectedFile.value = file
   previewRevision.value += 1
-  loading.value = Boolean(file.pdfUrl || file.filePath)
+  startPreview()
 }
 
 function changePage(page: number) {
@@ -276,8 +327,14 @@ watch(pageCount, (count) => {
 })
 
 const handleClosed = () => {
+  clearPreviewTimer()
+  previewFailed.value = false
   loading.value = false
 }
+
+onBeforeUnmount(() => {
+  clearPreviewTimer()
+})
 </script>
 
 <style scoped>
@@ -511,6 +568,32 @@ const handleClosed = () => {
   height: 100%;
   border: none;
   background: #2f2f2f;
+}
+
+.pdf-preview-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  width: 100%;
+  height: 100%;
+  color: #ffd5d5;
+  font-size: clamp(0.85rem, 0.9vw, 1rem);
+}
+
+.pdf-retry-btn {
+  padding: 0.35rem 1.1rem;
+  color: #eafcff;
+  border: 1px solid rgba(80, 215, 255, 0.72);
+  border-radius: 0.2rem;
+  background: rgba(12, 84, 150, 0.92);
+  cursor: pointer;
+  font-size: clamp(0.78rem, 0.8vw, 0.92rem);
+}
+
+.pdf-retry-btn:hover {
+  background: rgba(18, 118, 200, 0.98);
 }
 
 .pdf-close-btn {

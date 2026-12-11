@@ -13,7 +13,7 @@ import {
   DEFAULT_GRID_FIELD_FILL_OPTIONS,
   DEFAULT_GRID_FIELD_LABEL_OPTIONS,
 } from '@zjqx/gridfield'
-import type { ColorScaleJson, ZJQXOpenLayersGridFieldLayerOptions } from '@zjqx/gridfield'
+import type { ColorScaleJson, WeatherGridJson, ZJQXOpenLayersGridFieldLayerOptions } from '@zjqx/gridfield'
 import Feature from 'ol/Feature'
 import GeoJSON from 'ol/format/GeoJSON.js'
 import VectorLayer from 'ol/layer/Vector.js'
@@ -21,6 +21,8 @@ import VectorSource from 'ol/source/Vector.js'
 import Overlay from 'ol/Overlay.js'
 import Style from 'ol/style/Style'
 import Stroke from 'ol/style/Stroke'
+import Fill from 'ol/style/Fill.js'
+import Polygon from 'ol/geom/Polygon.js'
 import { fromLonLat } from 'ol/proj'
 import type OlMap from 'ol/Map'
 import type Geometry from 'ol/geom/Geometry'
@@ -34,7 +36,7 @@ import {
   type ColorMode,
   type RegionKey,
 } from './newEnergyShared'
-import { downsampleGridForRender } from '@/utils/gridDownsample'
+import { cropGridToExtent, downsampleGridForRender } from '@/utils/gridDownsample'
 import { SCMOC_PNG_MISSING_VALUE, type ScmocPngGrid } from '@/utils/scmocPng'
 
 interface Props {
@@ -73,6 +75,8 @@ const MAP_ZOOM = 9
 const BOUNDARY_URL = `${import.meta.env.BASE_URL}sample/huz.geojson`
 const COUNTY_URL = `${import.meta.env.BASE_URL}sample/huz_county.geojson`
 const TOWN_URL = `${import.meta.env.BASE_URL}sample/town_bounder.geojson`
+/** 下钻遮罩颜色：压暗非选中区县，突出当前区县 */
+const REGION_MASK_COLOR = 'rgba(1, 12, 28, 0.62)'
 const CONTOUR_LEVELS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]
 
 /** 三套色标：辐射（W/m²）、总云量（成）与百分比（%），切要素时地图配色跟着换 */
@@ -101,14 +105,25 @@ const boundaryStyles = [
 
 let zjqxMap: InstanceType<typeof ZJQXOpenLayersMap> | null = null
 let rawMap: OlMap | null = null
+/** 卫星网格按可视范围裁切时向外留的余量（度）：够覆盖市界外的柔化过渡，又不至于带进大片无用格点 */
+const GRID_CROP_MARGIN = 0.35
 let boundaryGeoJson: any = null
 let boundaryFeatures: Feature<Geometry>[] = []
 let countyFeatures: Feature<Geometry>[] = []
 let gridLayer: InstanceType<typeof ZJQXOpenLayersGridFieldLayer> | null = null
+/**
+ * 独立的数值标注层：只画格点数值。
+ * 标注原来和填色同层会被市界裁掉半边文字，所以拆层；拆层后 clip 不再作用于标注，
+ * 又导致界外数值铺满整屏 —— 现在改由 getLabelGridSource 把界外格点置为缺测，
+ * 既不裁字，也只显示湖州境内的数值。
+ */
+let gridLabelLayer: InstanceType<typeof ZJQXOpenLayersGridFieldLayer> | null = null
 let countyLayer: VectorLayer<VectorSource> | null = null
 let townLayer: VectorLayer<VectorSource> | null = null
 let countySource: VectorSource<Feature<Geometry>> | null = null
 let townSource: VectorSource<Feature<Geometry>> | null = null
+let regionMaskLayer: VectorLayer<VectorSource> | null = null
+let regionOutlineLayer: VectorLayer<VectorSource> | null = null
 const labelOverlays: Overlay[] = []
 const stationOverlays: Overlay[] = []
 let resizeObserver: ResizeObserver | null = null
@@ -142,17 +157,27 @@ const getColorResources = () => {
 /** 把解析后的卫星格点压到可渲染规模，返回 gridfield 需要的网格结构 */
 const buildParsedGrid = (parsed: ScmocPngGrid) => {
   const { meta, values } = parsed
+  const source = {
+    nx: meta.width,
+    ny: meta.height,
+    startLon: meta.sLon,
+    startLat: meta.sLat,
+    lonStep: meta.lonStep,
+    latStep: meta.latStep,
+    v: values,
+  }
+  // 卫星产品原图覆盖范围远大于湖州。裁边开启时先把可视范围以外裁掉：
+  // 格点数从几十万降到几百，不必再做步长抽样，等值线与填色都保留原始分辨率。
+  const hasBBox = boundaryBBox.east > boundaryBBox.west && boundaryBBox.north > boundaryBBox.south
+  const cropped = props.showClip && hasBBox
+    ? cropGridToExtent(source, boundaryBBox, GRID_CROP_MARGIN)
+    : null
+  // 辐射是平滑连续场，按均值抽样；取最大值会把场搓出阶梯块，等值线随之出现棱角
   const sampled = downsampleGridForRender(
-    {
-      nx: meta.width,
-      ny: meta.height,
-      startLon: meta.sLon,
-      startLat: meta.sLat,
-      lonStep: meta.lonStep,
-      latStep: meta.latStep,
-      v: values,
-    },
+    cropped ?? source,
     SCMOC_PNG_MISSING_VALUE,
+    undefined,
+    'mean',
   )
   return {
     element: 'RAD',
@@ -174,12 +199,13 @@ const buildParsedGrid = (parsed: ScmocPngGrid) => {
 
 /**
  * 压采样 + 组装格点场开销不小（卫星原图 411×601），
- * 开关切换时会重复取值，这里按来源缓存一份。
+ * 开关切换时会重复取值，这里按来源缓存一份。裁边开关会改变裁切范围，也要参与缓存键。
  */
 let gridSourceCache: {
   parsed: ScmocPngGrid | null
   hour: number
   day: number
+  clip: boolean
   value: ReturnType<typeof buildRadiationGrid> | ReturnType<typeof buildParsedGrid>
 } | null = null
 
@@ -188,12 +214,13 @@ const getGridSource = () => {
   if (
     gridSourceCache
     && gridSourceCache.parsed === parsed
+    && gridSourceCache.clip === props.showClip
     && (parsed || (gridSourceCache.hour === props.hour && gridSourceCache.day === props.dayOffset))
   ) {
     return gridSourceCache.value
   }
   const value = parsed ? buildParsedGrid(parsed) : buildRadiationGrid(props.hour, props.dayOffset)
-  gridSourceCache = { parsed, hour: props.hour, day: props.dayOffset, value }
+  gridSourceCache = { parsed, hour: props.hour, day: props.dayOffset, clip: props.showClip, value }
   return value
 }
 
@@ -221,6 +248,158 @@ const getLabelOptions = () => ({
 
 const getClipOptions = () =>
   props.showClip && boundaryGeoJson ? { geometry: boundaryGeoJson } : null
+
+/** 湖州市界的多边形环（经纬度）：标注层用它把数值限制在市界内 */
+type LngLatRing = Array<[number, number]>
+let boundaryRings: LngLatRing[] = []
+/** 市界边表 [x1, y1, x2, y2, ...]：按行扫描线求交时复用，避免每次都遍历环顶点 */
+let boundaryEdges: Float64Array | null = null
+let boundaryBBox = { west: 0, east: 0, south: 0, north: 0 }
+
+/** 从市界 GeoJSON 抽出所有环（Polygon / MultiPolygon 都支持），并顺便算出边表与包围盒 */
+const collectBoundaryRings = (geojson: any) => {
+  const rings: LngLatRing[] = []
+  const pushGeometry = (geometry: any) => {
+    if (!geometry) return
+    if (geometry.type === 'Polygon') {
+      const polygons = [geometry.coordinates as any[]]
+      polygons.forEach((ring) => rings.push(ring as LngLatRing))
+    } else if (geometry.type === 'MultiPolygon') {
+      const polygons = geometry.coordinates as any[][]
+      polygons.forEach((polygon) => polygon.forEach((ring) => rings.push(ring as LngLatRing)))
+    }  }
+  const features = Array.isArray(geojson?.features) ? geojson.features : [geojson]
+  features.forEach((feature: any) => pushGeometry(feature?.geometry ?? feature))
+
+  let west = Infinity
+  let south = Infinity
+  let east = -Infinity
+  let north = -Infinity
+  rings.forEach((ring) => {
+    ring.forEach(([lon, lat]) => {
+      if (lon < west) west = lon
+      if (lon > east) east = lon
+      if (lat < south) south = lat
+      if (lat > north) north = lat
+    })
+  })
+
+  let edgeCount = 0
+  rings.forEach((ring) => { edgeCount += ring.length })
+  const edges = new Float64Array(edgeCount * 4)
+  let offset = 0
+  rings.forEach((ring) => {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xj, yj] = ring[j]
+      const [xi, yi] = ring[i]
+      edges[offset] = xj
+      edges[offset + 1] = yj
+      edges[offset + 2] = xi
+      edges[offset + 3] = yi
+      offset += 4
+    }
+  })
+
+  boundaryRings = rings
+  boundaryEdges = edges
+  boundaryBBox = Number.isFinite(west) && Number.isFinite(east) && Number.isFinite(south) && Number.isFinite(north)
+    ? { west, east, south, north }
+    : { west: 0, east: 0, south: 0, north: 0 }
+}
+
+/** 市界掩膜只与网格几何有关，按「行列数 + 起止格距」缓存，切时次不用重算 */
+let labelMaskCache: { key: string; inside: Uint8Array } | null = null
+/** 掩膜后的标注网格按源网格对象缓存，显示开关来回切也不重复拷贝 */
+let labelGridCache: { source: WeatherGridJson; value: WeatherGridJson } | null = null
+/** 上一次交给标注层的网格对象：裁边开关变化时据此判断要不要重传数据 */
+let lastLabelGridSource: WeatherGridJson | null = null
+
+/**
+ * 按纬度行做扫描线：每行求出市界边的所有 x 交点，排序后奇偶配对即成「界内区间」，
+ * 再把区间映射到该行的列号。复杂度是「行数 × 边数」，比逐格射线判断快两个数量级。
+ */
+const getLabelMask = (grid: WeatherGridJson) => {
+  const key = `${grid.nx}x${grid.ny}:${grid.startLon},${grid.startLat},${grid.lonStep},${grid.latStep}`
+  if (labelMaskCache?.key === key) return labelMaskCache.inside
+
+  const cols = grid.nx
+  const rows = grid.ny
+  const inside = new Uint8Array(cols * rows)
+  const edges = boundaryEdges
+  if (edges && edges.length) {
+    const { west, east, south, north } = boundaryBBox
+    const crossings: number[] = []
+    for (let row = 0; row < rows; row += 1) {
+      const lat = grid.startLat + row * grid.latStep
+      if (lat < south || lat > north) continue
+      crossings.length = 0
+      for (let index = 0; index < edges.length; index += 4) {
+        const x1 = edges[index]
+        const y1 = edges[index + 1]
+        const x2 = edges[index + 2]
+        const y2 = edges[index + 3]
+        if ((y1 > lat) === (y2 > lat)) continue
+        crossings.push(x1 + ((lat - y1) * (x2 - x1)) / (y2 - y1))
+      }
+      if (crossings.length < 2) continue
+      crossings.sort((a, b) => a - b)
+      for (let k = 0; k + 1 < crossings.length; k += 2) {
+        const lo = Math.max(crossings[k], west)
+        const hi = Math.min(crossings[k + 1], east)
+        if (hi < lo) continue
+        const colStart = Math.max(0, Math.ceil((lo - grid.startLon) / grid.lonStep))
+        const colEnd = Math.min(cols - 1, Math.floor((hi - grid.startLon) / grid.lonStep))
+        for (let col = colStart; col <= colEnd; col += 1) inside[row * cols + col] = 1
+      }
+    }
+  }
+  labelMaskCache = { key, inside }
+  return inside
+}
+
+/**
+ * 标注层专用网格：开启「地图裁边」时把市界外的格点值置为缺测。
+ *
+ * gridfield 的 clip 只裁填色画布，标注画布不受它影响（所以此前数值会铺到湖州以外）；
+ * 直接给标注层加 clip 又会把市界处的数字裁成半个。改为在数据上做掩膜：
+ * 界外格点变成缺测后库会跳过该点，整颗数字消失，界内数值保持完整。
+ */
+const getLabelGridSource = (): WeatherGridJson => {
+  const source = getGridSource() as WeatherGridJson
+  if (!props.showClip || !boundaryRings.length) return source
+  if (labelGridCache && labelGridCache.source === source) return labelGridCache.value
+
+  const mask = getLabelMask(source)
+  const missing = typeof source.missingValue === 'number' ? source.missingValue : SCMOC_PNG_MISSING_VALUE
+  const values = new Array<number>(mask.length)
+  for (let index = 0; index < mask.length; index += 1) {
+    const value = Number(source.v[index])
+    values[index] = mask[index] && Number.isFinite(value) ? value : missing
+  }
+  const masked: WeatherGridJson = { ...source, missingValue: missing, v: values }
+  labelGridCache = { source, value: masked }
+  return masked
+}
+
+/**
+ * 等值线细分采样步数。
+ *
+ * matchFill=true 时，每个格点单元会被切成 sampleSteps² 个小格再跑 marching squares，
+ * 成本 ≈ 级别数 × sampleSteps² × 单元数。步数太小（2）时单个单元只落到一两段直线，
+ * 大格点下就会看到明显的折线棱角；步数一律拉满（12）则在几十万格点上要几秒。
+ * 这里按「采样预算 / （级别数 × 单元数）」反推步数，小网格自动用更细的采样把线画圆滑，
+ * 大网格退回库默认附近的步数，成本可控。
+ */
+const CONTOUR_SAMPLE_BUDGET = 600000
+const CONTOUR_MIN_STEPS = 2
+const CONTOUR_MAX_STEPS = 8
+const getContourSampleSteps = (levels: number) => {
+  const grid = getGridSource()
+  const cells = Math.max(1, (grid.nx - 1) * (grid.ny - 1))
+  const budgetPerCell = CONTOUR_SAMPLE_BUDGET / (Math.max(1, levels) * cells)
+  const steps = Math.floor(Math.sqrt(budgetPerCell))
+  return Math.min(CONTOUR_MAX_STEPS, Math.max(CONTOUR_MIN_STEPS, steps))
+}
 
 /**
  * 等值线交给 gridfield 图层自己画（与首页/省平台一致）：
@@ -257,9 +436,9 @@ const getContourOptions = () => {
     renderMode: 'canvas' as const,
     matchFill: true,
     // matchFill 会在每个格点单元内做 sampleSteps² 细分采样再跑 marching squares，
-    // 成本 ≈ sampleSteps² × 单元数。卫星格点降采样后约 137×201：
-    // 库默认 12 是 396 万采样单元（单次开启 2.5s+），取 2 只剩 11 万
-    sampleSteps: 2,
+    // 成本 ≈ 级别数 × sampleSteps² × 单元数，步数按预算自适应（见 getContourSampleSteps）
+    sampleSteps: getContourSampleSteps(levels.length),
+    lineJoin: 'round' as const,
     color: 'rgba(8, 42, 78, 0.72)',
     width: 1,
     opacity: 0.95,
@@ -291,7 +470,8 @@ const buildGridLayer = () => {
     clip: getClipOptions() ?? undefined,
     fill: getFillOptions(),
     border: { enabled: false },
-    labels: getLabelOptions(),
+    // 数值标注交给 gridLabelLayer：填色层只负责填色与等值线，避免标注被裁边切掉一半
+    labels: { ...getLabelOptions(), enabled: false },
     contours: getContourOptions(),
     renderCanvasContours: true,
     popup: false,
@@ -303,16 +483,46 @@ const buildGridLayer = () => {
   } as ZJQXOpenLayersGridFieldLayerOptions)
 
   zjqxMap.addZJQXLayer(gridLayer)
+
+  // 标注层同样按 south-to-north 单独归一化一份：两个图层不共享同一份网格对象，避免互相改写
+  // 数值只保留市界内的格点（见 getLabelGridSource），界外数字不再铺满整屏
+  const labelGrid = normalizeWeatherGrid(getLabelGridSource(), { rowOrder: 'south-to-north' })
+  gridLabelLayer = new ZJQXOpenLayersGridFieldLayer({
+    data: labelGrid,
+    palette: resources.palette,
+    colorize: resources.colorize,
+    fill: { ...DEFAULT_GRID_FIELD_FILL_OPTIONS, enabled: false, opacity: 0 },
+    border: { enabled: false },
+    labels: getLabelOptions(),
+    contours: { enabled: false },
+    popup: false,
+    // 压在填色层(30)之上，乡镇/区县界(39/40)、市界(41)之下
+    zIndex: 31,
+    opacity: 1,
+    renderResolutionMode: 'integer-zoom',
+    interpolate: true,
+    ratio: 1.15,
+  } as ZJQXOpenLayersGridFieldLayerOptions)
+
+  zjqxMap.addZJQXLayer(gridLabelLayer)
 }
 
 const removeGridLayer = () => {
-  if (!gridLayer || !zjqxMap) return
+  if (!zjqxMap) return
   // 必须用 gridfield 的 removeZJQXLayer：图层是 addZJQXLayer 加进内部容器的，
   // 直接 rawMap.removeLayer 摘不掉，会导致每次切时次都叠一层（填色叠加变糊、数值标注重复堆叠）
-  zjqxMap.removeZJQXLayer(gridLayer)
-  gridLayer = null
+  if (gridLayer) {
+    zjqxMap.removeZJQXLayer(gridLayer)
+    gridLayer = null
+  }
+  if (gridLabelLayer) {
+    zjqxMap.removeZJQXLayer(gridLabelLayer)
+    gridLabelLayer = null
+  }
   // 图层重建后等值线要重新交给新图层
   lastContourKey = ''
+  // 标注层已重建，下次 rebuild 必须重新传一次数据
+  lastLabelGridSource = null
 }
 
 /** 上一次交给图层的等值线配置签名：值没变就不重传，避免无关开关触发等值线重算 */
@@ -342,7 +552,7 @@ const rebuildGrid = (withData = true) => {
     palette: resources.palette,
     colorize: resources.colorize,
     fill: getFillOptions(),
-    labels: getLabelOptions(),
+    labels: { ...getLabelOptions(), enabled: false },
     clip: getClipOptions(),
   }
   // 等值线是这一层最贵的一步：数据没变、等值线配置也没变时不要重传
@@ -357,6 +567,22 @@ const rebuildGrid = (withData = true) => {
     patch.normalize = { rowOrder: 'south-to-north' }
   }
   gridLayer.update(patch as any)
+
+  // 标注层：同步数值开关；裁边开关变化时掩膜网格会换一份，也要重传数据
+  if (gridLabelLayer) {
+    const labelSource = getLabelGridSource()
+    const labelPatch: Record<string, unknown> = {
+      palette: resources.palette,
+      colorize: resources.colorize,
+      labels: getLabelOptions(),
+    }
+    if (withData || labelSource !== lastLabelGridSource) {
+      labelPatch.data = labelSource
+      labelPatch.normalize = { rowOrder: 'south-to-north' }
+      lastLabelGridSource = labelSource
+    }
+    gridLabelLayer.update(labelPatch as any)
+  }
 }
 
 /** 区县名 / 乡镇名标签：在几何中心放一个文本浮层 */
@@ -424,6 +650,82 @@ const buildStationOverlays = () => {
   })
 }
 
+/** 下钻高亮：压暗非选中区县 + 描边选中区县，与首页下钻观感一致 */
+const updateRegionHighlight = (targetName: string) => {
+  const map = rawMap
+  if (!map) return
+  const matched = targetName && countySource
+    ? countySource.getFeatures().filter((feature) => String(feature.get('NAME') || '').includes(targetName))
+    : []
+  if (!matched.length) {
+    if (regionMaskLayer && map.getLayers().getArray().includes(regionMaskLayer)) map.removeLayer(regionMaskLayer)
+    if (regionOutlineLayer && map.getLayers().getArray().includes(regionOutlineLayer)) map.removeLayer(regionOutlineLayer)
+    regionMaskLayer = null
+    regionOutlineLayer = null
+    return
+  }
+  const rings: number[][][] = []
+  matched.forEach((feature) => {
+    const g = feature.getGeometry() as any
+    if (!g) return
+    if (g.getType() === 'MultiPolygon') {
+      g.getCoordinates().forEach((poly: number[][][]) => poly.forEach((ring: number[][]) => rings.push(ring)))
+    } else if (g.getType() === 'Polygon') {
+      g.getCoordinates().forEach((ring: number[][]) => rings.push(ring))
+    }
+  })
+  if (!rings.length) return
+  // 外环取整个湖州市界范围再外扩，保证遮罩覆盖全屏；内环挖空选中区县
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  boundaryFeatures.forEach((feature) => {
+    const e = feature.getGeometry()?.getExtent()
+    if (!e) return
+    minX = Math.min(minX, e[0])
+    minY = Math.min(minY, e[1])
+    maxX = Math.max(maxX, e[2])
+    maxY = Math.max(maxY, e[3])
+  })
+  if (!Number.isFinite(minX)) return
+  const spanX = maxX - minX
+  const spanY = maxY - minY
+  const outer = [
+    [minX - spanX, minY - spanY],
+    [maxX + spanX, minY - spanY],
+    [maxX + spanX, maxY + spanY],
+    [minX - spanX, maxY + spanY],
+    [minX - spanX, minY - spanY],
+  ]
+  const maskFeature = new Feature(new Polygon([outer, ...rings]))
+  if (!regionMaskLayer) {
+    regionMaskLayer = new VectorLayer({
+      source: new VectorSource({ features: [maskFeature] }),
+      style: new Style({ fill: new Fill({ color: REGION_MASK_COLOR }) }),
+      zIndex: 42,
+    })
+    map.addLayer(regionMaskLayer)
+  } else {
+    regionMaskLayer.setSource(new VectorSource({ features: [maskFeature] }))
+    if (!map.getLayers().getArray().includes(regionMaskLayer)) map.addLayer(regionMaskLayer)
+  }
+  const outlineFeature = new Feature({ geometry: matched[0].getGeometry() })
+  if (!regionOutlineLayer) {
+    regionOutlineLayer = new VectorLayer({
+      source: new VectorSource({ features: [outlineFeature] }),
+      style: new Style({
+        stroke: new Stroke({ color: 'rgba(120, 236, 255, 0.95)', width: 2.6 }),
+        fill: new Fill({ color: 'rgba(120, 236, 255, 0.10)' }),
+      }),
+      zIndex: 43,
+    })
+    map.addLayer(regionOutlineLayer)
+  } else {
+    regionOutlineLayer.setSource(new VectorSource({ features: [outlineFeature] }))
+    if (!map.getLayers().getArray().includes(regionOutlineLayer)) map.addLayer(regionOutlineLayer)
+  }
+}
 /** 按地区定位：市本级回到全市视角，区县贴合对应区县范围 */
 const fitRegion = (animate = true) => {
   if (!rawMap) return
@@ -437,8 +739,10 @@ const fitRegion = (animate = true) => {
     anji: '安吉县',
     wuxing: '吴兴区',
     nanxun: '南浔区',
+    deqing: '德清县',
   }
   const targetName = countyNameMap[props.regionKey]
+  updateRegionHighlight(targetName)
 
   const extentOf = (features: Feature<Geometry>[]): [number, number, number, number] | null => {
     let merged: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity]
@@ -514,6 +818,8 @@ const createMap = async () => {
   if (!zjqxMap) return
 
   boundaryGeoJson = boundaryData
+  // 标注层掩膜要用原始经纬度多边形（不是投影后的 OL 要素），这里单独抽一份环
+  collectBoundaryRings(boundaryData)
   boundaryFeatures = geoJsonFormat.readFeatures(boundaryData, readOptions) as Feature<Geometry>[]
   countyFeatures = geoJsonFormat.readFeatures(countyData, readOptions) as Feature<Geometry>[]
   const townFeatures = geoJsonFormat.readFeatures(townData, readOptions) as Feature<Geometry>[]
@@ -555,6 +861,8 @@ onBeforeUnmount(() => {
   labelOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
   stationOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
   removeGridLayer()
+  regionMaskLayer = null
+  regionOutlineLayer = null
   if (zjqxMap) {
     zjqxMap.remove()
     zjqxMap = null
@@ -573,10 +881,11 @@ watch(
   },
 )
 
-// 纯显示开关：不重传 data，点「等值线」不会连带重绘色斑
+// 纯显示开关：不重传 data，点「等值线」不会连带重绘色斑。
+// 例外是裁边开关：它决定卫星网格要不要按可视范围裁切，需要重传数据。
 watch(
   () => [props.showFill, props.showValues, props.showClip, props.showGrid, props.showContour],
-  () => rebuildGrid(false),
+  (next, prev) => rebuildGrid(!prev || next[2] !== prev[2]),
 )
 
 // 色标模式切换（辐射 ↔ 总云量）：只换配色与等值线级别，数据不变

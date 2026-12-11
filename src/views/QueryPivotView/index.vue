@@ -56,13 +56,19 @@
                     v-for="file in files"
                     :key="file.name"
                     class="file-item"
+                    :title="`预览文件：${file.name}`"
                     @click="handleFileClick(file)"
                   >
                     <span class="file-icon">
                       <img src="../../assets/queryPivot/zip.png" alt="">
                     </span>
                     <span class="file-name">{{ file.name }}</span>
-                    <button class="file-download" @click.stop="handleDownload(file)">
+                    <button
+                      class="file-download"
+                      :disabled="downloadingFiles.has(file.name)"
+                      :title="downloadingFiles.has(file.name) ? '下载中…' : '下载文件'"
+                      @click.stop="handleDownload(file)"
+                    >
                       <img src="../../assets/queryPivot/download.png" alt="">
                     </button>
                   </div>
@@ -82,6 +88,29 @@
         </RouterView>
       </main>
     </div>
+
+    <!-- 文件轻量预览弹窗 -->
+    <el-dialog
+      v-model="previewVisible"
+      :title="`文件预览：${previewFile?.name || ''}`"
+      width="82vw"
+      top="6vh"
+      class="file-preview-dialog"
+      destroy-on-close
+    >
+      <div v-loading="previewLoading" class="file-preview-body">
+        <template v-if="previewContent">
+          <pre class="file-preview-content">{{ previewContent }}</pre>
+        </template>
+        <el-empty v-else-if="!previewLoading" description="文件内容为空或暂不支持预览" />
+      </div>
+      <template #footer>
+        <el-button @click="previewVisible = false">关闭</el-button>
+        <el-button type="primary" :disabled="!previewFile?.filePath" :loading="downloadingFiles.has(previewFile?.name || '')" @click="previewFile && handleDownload(previewFile)">
+          下载文件
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -92,7 +121,7 @@ import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
 import TopHeader from '@/components/common/TopHeader.vue'
 import { useQueryPivotStore } from '@/store'
-import { getForecastData, downloadSJPGMoShiFile } from '@/api/queryPivot'
+import { getForecastData, downloadSJPGMoShiFile, getSJPGMoShiFile } from '@/api/queryPivot'
 
 const route = useRoute()
 const router = useRouter()
@@ -174,6 +203,17 @@ interface FileItem {
 }
 
 const files = ref<FileItem[]>([])
+let fileListRequestId = 0
+
+// 文件预览状态
+const previewVisible = ref(false)
+const previewFile = ref<FileItem | null>(null)
+const previewLoading = ref(false)
+const previewContent = ref('')
+let previewRequestId = 0
+
+// 按文件名维护每行下载中状态
+const downloadingFiles = ref(new Set<string>())
 
 // 根据一级 tab 决定文件列表的 prodCode：昨日评估 result_zip，今日预报 forecast_zip
 const fileListProdCode = computed(() =>
@@ -187,11 +227,13 @@ const fileListTimeRange = computed(() => ({
 }))
 
 async function loadFileList() {
+  const currentRequest = ++fileListRequestId
   try {
     const res = await getForecastData({
       prodCode: fileListProdCode.value,
       ...fileListTimeRange.value,
     })
+    if (currentRequest !== fileListRequestId) return
     const list = Array.isArray(res.DS) ? res.DS : []
     files.value = list.map((item) => {
       const raw = item as Record<string, unknown>
@@ -204,12 +246,51 @@ async function loadFileList() {
   }
 }
 
-const handleFileClick = (file: FileItem) => {
-  ElMessage.info(`预览文件：${file.name}`)
+/** 将接口返回的 DS 转成可读预览文本 */
+function formatPreviewContent(ds: unknown): string {
+  if (ds == null) return ''
+  if (typeof ds === 'string') return ds
+  if (Array.isArray(ds)) {
+    if (ds.every((item) => typeof item === 'string')) return ds.join('\n')
+    return JSON.stringify(ds, null, 2)
+  }
+  return JSON.stringify(ds, null, 2)
+}
+
+async function handleFileClick(file: FileItem) {
+  previewFile.value = file
+  previewContent.value = ''
+  previewVisible.value = true
+  if (!file.filePath) {
+    ElMessage.warning('该文件没有可预览的内容')
+    return
+  }
+  const currentRequest = ++previewRequestId
+  previewLoading.value = true
+  try {
+    const res = await getSJPGMoShiFile({
+      filePath: file.filePath.replace(/\//g, '@'),
+    })
+    if (currentRequest !== previewRequestId) return
+    previewContent.value = formatPreviewContent(res.DS)
+  } catch (error) {
+    if (currentRequest !== previewRequestId) return
+    ElMessage.error(`预览失败：${(error as Error)?.message || '请求失败'}`)
+  } finally {
+    if (currentRequest === previewRequestId) previewLoading.value = false
+  }
+}
+
+function setDownloading(name: string, downloading: boolean) {
+  const next = new Set(downloadingFiles.value)
+  if (downloading) next.add(name)
+  else next.delete(name)
+  downloadingFiles.value = next
 }
 
 const handleDownload = async (file: FileItem) => {
-  if (!file.filePath) return
+  if (!file.filePath || downloadingFiles.value.has(file.name)) return
+  setDownloading(file.name, true)
   try {
     const blob = await downloadSJPGMoShiFile({
       filePath: file.filePath.replace(/\//g, '@'),
@@ -224,7 +305,9 @@ const handleDownload = async (file: FileItem) => {
     URL.revokeObjectURL(url)
     ElMessage.success(`开始下载：${file.name}`)
   } catch (error) {
-    console.error(error)
+    ElMessage.error(`下载失败：${(error as Error)?.message || '请求失败'}`)
+  } finally {
+    setDownloading(file.name, false)
   }
 }
 
@@ -458,6 +541,36 @@ watch(
 .file-download:hover {
   color: #8af0ff;
   background: rgba(34, 167, 255, 0.18);
+}
+
+.file-download:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+  background: transparent;
+}
+
+.file-preview-body {
+  min-height: 40vh;
+  max-height: 68vh;
+  overflow: auto;
+  padding: 0.75rem;
+  background: rgba(3, 29, 66, 0.92);
+  border: 1px solid rgba(42, 156, 238, 0.28);
+  border-radius: 0.25rem;
+  color: #cfe6f5;
+}
+
+.file-preview-content {
+  margin: 0;
+  font-size: clamp(0.75rem, 0.75vw, 0.9rem);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-preview-dialog {
+  --el-dialog-bg-color: rgba(3, 22, 48, 0.98);
+  --el-text-color-regular: #cfe6f5;
 }
 
 .pivot-main {

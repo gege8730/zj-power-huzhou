@@ -4,8 +4,12 @@ const METHODS = ['log', 'warn', 'error', 'debug', 'info', 'trace', 'dir', 'table
 
 /**
  * 生产构建时移除源码里的 console.* 调用（dev 保留便于调试）。
- * 字符级扫描，能跳过字符串里的括号、处理嵌套调用；若调用出现在
- * `return console.xxx()` 这种语法位置，则替换为 `void 0` 而不是删除。
+ * 字符级扫描，能跳过字符串里的括号、处理嵌套调用。
+ *
+ * 注意：调用一律替换为 `void 0;`（而不是直接删除）。直接删除会留下悬空的控制流头：
+ *   if (import.meta.env.DEV) console.log(x)
+ *   doSomething()          ← 删除后变成 if (...) 的语句体，生产环境永不执行
+ * 保留一条空语句既能保证语句边界，又会被压缩器消除，不增加产物体积。
  */
 export function stripConsole(): Plugin {
   return {
@@ -29,13 +33,11 @@ export function stripConsole(): Plugin {
 
         let start = i
         while (start > 0 && (code[start - 1] === ' ' || code[start - 1] === '\t')) start--
-        const prefix = code.slice(Math.max(0, start - 8), start)
-        const needsValue = /return\s*$/.test(prefix)
 
         let end = hit.end
         if (code[end] === ';') end++
 
-        spans.push({ start, end, replacement: needsValue ? 'void 0' : '' })
+        spans.push({ start, end, replacement: 'void 0;' })
         i = end
       }
 

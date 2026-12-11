@@ -82,3 +82,37 @@ export function parseCircleCenter(raw?: string | null): [number, number] | null 
   }
   return candidates[0] ?? null
 }
+
+/** polygon 的完整环（经纬度）：预警区域填色用；点太少或全部越界时返回空数组 */
+export function parsePolygonRing(raw?: string | null): Array<[number, number]> {
+  if (!raw) return []
+  const numbers = readNumbers(String(raw))
+  if (numbers.length < 6) return []
+  const ring: Array<[number, number]> = []
+  for (let i = 0; i + 1 < numbers.length; i += 2) {
+    const point = toLonLat(numbers[i], numbers[i + 1])
+    if (point) ring.push(point)
+  }
+  return ring.length >= 3 ? ring : []
+}
+
+/**
+ * circle 的圆心与半径：通常是「半径 经度 纬度」，半径一般按公里给。
+ * 半径数值大于 500 时按期直接是米处理（个别厂商给米），避免画出几千公里的圆。
+ */
+export function parseCircle(raw?: string | null): { center: [number, number]; radiusMeters: number } | null {
+  if (!raw) return null
+  const numbers = readNumbers(String(raw))
+  if (numbers.length < 3) return null
+  // 第一个能判定成经纬度的数对就是圆心，它前面紧邻的数字即半径
+  for (let i = 0; i + 1 < numbers.length; i += 1) {
+    const center = toLonLat(numbers[i], numbers[i + 1])
+    if (!center) continue
+    const radiusRaw = numbers[i - 1]
+    const radiusMeters = Number.isFinite(radiusRaw) && radiusRaw > 0
+      ? (radiusRaw > 500 ? radiusRaw : radiusRaw * 1000)
+      : 10000
+    return { center, radiusMeters }
+  }
+  return null
+}

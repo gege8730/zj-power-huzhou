@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ZJQXOpenLayersMap } from '@zjqx/gridfield'
 import Feature from 'ol/Feature'
 import GeoJSON from 'ol/format/GeoJSON.js'
@@ -12,24 +12,51 @@ import Stroke from 'ol/style/Stroke'
 import Icon from 'ol/style/Icon'
 import CircleStyle from 'ol/style/Circle'
 import Point from 'ol/geom/Point'
+import Polygon from 'ol/geom/Polygon.js'
+import CircleGeom from 'ol/geom/Circle.js'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import type OlMap from 'ol/Map'
 import type MapBrowserEvent from 'ol/MapBrowserEvent'
 import type Geometry from 'ol/geom/Geometry'
+import { HUZHOU_REGION_OPTIONS, type HuzhouRegionKey } from '@/constants/huzhouRegions'
 import { getHazardLevelMeta, type HazardCountyRisk } from '@/types/geohazard'
 import type { WarningItem } from '@/store/warningStore'
-import { parseCircleCenter, parsePolygonCenter, readAdcodes } from '@/utils/warningLocation'
+import type { IndustryRiskPoint } from '@/utils/industryRiskPoints'
+import {
+  parseCircle,
+  parseCircleCenter,
+  parsePolygonCenter,
+  parsePolygonRing,
+  readAdcodes,
+} from '@/utils/warningLocation'
 
 interface Props {
   /** 有风险的市县，空数组表示当前暂无风险 */
   counties: HazardCountyRisk[]
   /** 当前生效的气象预警，按 info.area 的经纬度挂到地图上 */
   warnings?: WarningItem[]
+  /** 行业风险点（行业底座数据源），按经纬度挂行业图标 */
+  riskPoints?: IndustryRiskPoint[]
+  /** 地区选择：全市 / 单个区县，切换时贴合对应范围并压暗其余区县 */
+  regionKey?: HuzhouRegionKey
+  /** 地图控制组开关：区(县)界 / 区(县)名 / 乡镇界 / 乡镇名 / 地图裁边 */
+  showCounty?: boolean
+  showCountyName?: boolean
+  showTown?: boolean
+  showTownName?: boolean
+  showClip?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  regionKey: 'huzhou',
+  showCounty: true,
+  showCountyName: false,
+  showTown: false,
+  showTownName: false,
+  showClip: true,
+})
 
-/** 地图初始化视角：湖州全市居中（fitBoundary 会按实际尺寸重算，这里只兜底首帧） */
+/** 地图初始化视角：湖州全市居中（fitCityView 会按实际尺寸重算，这里只兜底首帧） */
 const MAP_CENTER: [number, number] = [30.78, 119.86]
 const MAP_ZOOM = 9
 const MAP_MIN_ZOOM = 7
@@ -38,16 +65,16 @@ const MAP_MAX_ZOOM = 13
 /** 静态边界数据：湖州市界与 6 个区县（含南太湖新区） */
 const BOUNDARY_URL = `${import.meta.env.BASE_URL}sample/huz.geojson`
 const COUNTY_URL = `${import.meta.env.BASE_URL}sample/huz_county.geojson`
+const TOWN_URL = `${import.meta.env.BASE_URL}sample/town_bounder.geojson`
 
-/** 「无风险」浮签挂载的经纬度：湖州几何中心 */
-const EMPTY_TIP_POSITION: [number, number] = [119.86, 30.79]
+/** 地区选择下钻时压暗其余区县的颜色 */
+const REGION_MASK_COLOR = 'rgba(1, 12, 28, 0.62)'
+/** 「地图裁边」：市界以外压暗，让湖州范围更突出 */
+const CLIP_MASK_COLOR = 'rgba(1, 12, 28, 0.45)'
 
 const mapContainer = ref<HTMLDivElement | null>(null)
-const emptyTipRef = ref<HTMLDivElement | null>(null)
 const loading = ref(true)
 const failed = ref(false)
-
-const riskCount = computed(() => props.counties.length)
 
 const geoJsonFormat = new GeoJSON()
 const rgba = (hex: string, alpha: number) => {
@@ -71,6 +98,7 @@ const lineScale = () => {
 let cachedScale = -1
 let cachedBoundaryStyle: Style[] = []
 let cachedCountyStyle: Style[] = []
+let cachedTownStyle: Style[] = []
 
 /**
  * 边界线统一用亮蓝色 #76d8ff。
@@ -95,6 +123,14 @@ const buildCountyStyle = (scale: number): Style[] => [
   }),
 ]
 
+/** 乡镇界：比区县界更淡更细，只在需要时显示 */
+const buildTownStyle = (scale: number): Style[] => [
+  new Style({
+    fill: new Fill({ color: 'rgba(0, 0, 0, 0)' }),
+    stroke: new Stroke({ color: rgba(BORDER_COLOR, 0.34), width: 0.8 * scale }),
+  }),
+]
+
 /** 尺寸变化后重新生成样式，供图层每次绘制时取用 */
 const refreshLineStyles = () => {
   const scale = Math.round(lineScale() * 100) / 100
@@ -102,6 +138,7 @@ const refreshLineStyles = () => {
   cachedScale = scale
   cachedBoundaryStyle = buildBoundaryStyle(scale)
   cachedCountyStyle = buildCountyStyle(scale)
+  cachedTownStyle = buildTownStyle(scale)
 }
 
 const boundaryStyle = () => {
@@ -112,6 +149,11 @@ const boundaryStyle = () => {
 const countyStyle = () => {
   refreshLineStyles()
   return cachedCountyStyle
+}
+
+const townStyle = () => {
+  refreshLineStyles()
+  return cachedTownStyle
 }
 
 /** 风险县：等级色填充 + 亮边 + 外发光，远看也能一眼认出 */
@@ -130,10 +172,23 @@ let zjqxMap: ZJQXOpenLayersMap | null = null
 let rawMap: OlMap | null = null
 let boundaryFeatures: Feature<Geometry>[] = []
 let countyFeatures: Feature<Geometry>[] = []
+let townFeatures: Feature<Geometry>[] = []
+let countyLayer: VectorLayer<VectorSource> | null = null
+let townLayer: VectorLayer<VectorSource> | null = null
 let riskSource: VectorSource<Feature<Geometry>> | null = null
 let warningSource: VectorSource<Feature<Geometry>> | null = null
 let warningLayer: VectorLayer<VectorSource<Feature<Geometry>>> | null = null
-let emptyTipOverlay: Overlay | null = null
+/** 预警影响区域填色（按红橙黄蓝上色），压在风险面之上、预警图标之下 */
+let alertAreaSource: VectorSource<Feature<Geometry>> | null = null
+/** 行业风险点图标层，压在预警图标之下 */
+let riskPointSource: VectorSource<Feature<Geometry>> | null = null
+/** 地区选择的两种表现：压暗非选中区县 + 描边选中区县 */
+let regionMaskLayer: VectorLayer<VectorSource> | null = null
+let regionOutlineLayer: VectorLayer<VectorSource> | null = null
+/** 「地图裁边」：市界以外压暗 */
+let clipMaskLayer: VectorLayer<VectorSource> | null = null
+/** 区县名 / 乡镇名的 DOM 浮层 */
+const nameOverlays: Overlay[] = []
 let resizeObserver: ResizeObserver | null = null
 /** 区县 adcode → 自带几何的风险要素，用于按等级反复换色而不重复解析 GeoJSON */
 const countyFeatureMap = new Map<number, Feature<Geometry>>()
@@ -154,10 +209,6 @@ const syncRiskFeatures = () => {
   })
   riskSource.clear(true)
   riskSource.addFeatures(features)
-
-  if (emptyTipOverlay) {
-    emptyTipOverlay.setPosition(features.length ? undefined : fromLonLat(EMPTY_TIP_POSITION))
-  }
 }
 
 /** 预警图标的屏幕高度（px）：按渲染宽度轻微缩放，保证大屏够醒目、小屏不压地图 */
@@ -169,8 +220,8 @@ const warningIconHeight = () => {
 /** 同一坐标上多条预警时，按次序横向错开，避免图标完全重叠 */
 const WARNING_OVERLAP_STEP = 0.014
 
-/** 图标缓存：同一张预警图标只解一次，避免反复 new Image */
-const warningIconCache = new Map<string, HTMLImageElement>()
+/** 图标缓存：同一张图标只解一次，避免反复 new Image（预警图标与行业图标共用） */
+const mapIconCache = new Map<string, HTMLImageElement>()
 
 /** 预警图标是第三方图片，先按可跨域加载，失败再退回普通加载 */
 const loadImage = (url: string, crossOrigin: boolean) =>
@@ -182,11 +233,11 @@ const loadImage = (url: string, crossOrigin: boolean) =>
     image.src = url
   })
 
-const loadWarningIcon = async (url: string) => {
-  const cached = warningIconCache.get(url)
+const loadMapIcon = async (url: string) => {
+  const cached = mapIconCache.get(url)
   if (cached) return cached
   const image = (await loadImage(url, true)) ?? (await loadImage(url, false))
-  if (image) warningIconCache.set(url, image)
+  if (image) mapIconCache.set(url, image)
   return image
 }
 
@@ -209,6 +260,133 @@ const WARNING_LEVEL_COLORS: Record<string, string> = {
 
 const warningLevelColor = (level: string) =>
   WARNING_LEVEL_COLORS[String(level).toLowerCase()] || WARNING_LEVEL_COLORS.blue
+
+/** 预警等级 → 绘制顺序：红 > 橙 > 黄 > 蓝（等级高的后画，压在下面等级之上） */
+const ALERT_AREA_RANK: Record<string, number> = { red: 0, orange: 1, yellow: 2, blue: 3 }
+
+/** 预警区域填色：与图标同一套等级色，半透明面 + 实线描边 */
+const createAlertAreaStyle = (level: string) => {
+  const color = warningLevelColor(level)
+  return new Style({
+    fill: new Fill({ color: rgba(color, 0.26) }),
+    stroke: new Stroke({ color: rgba(color, 0.92), width: 1.8 }),
+  })
+}
+
+/** 预警区域几何：polygon → circle → 区县面（geocode）三种来源依次兜底 */
+const buildAlertAreaGeometries = (item: WarningItem): Geometry[] => {
+  const area = item.info?.area
+  const projection = rawMap?.getView().getProjection()
+  if (!projection) return []
+  const geometries: Geometry[] = []
+
+  const ring = parsePolygonRing(area?.polygon)
+  if (ring.length >= 3) {
+    const coordinates = ring.map(([lon, lat]) => fromLonLat([lon, lat], projection))
+    geometries.push(new Polygon([[...coordinates, coordinates[0]]]))
+  }
+  if (!geometries.length) {
+    const circle = parseCircle(area?.circle)
+    if (circle) {
+      geometries.push(new CircleGeom(fromLonLat(circle.center, projection), circle.radiusMeters))
+    }
+  }
+  if (!geometries.length) {
+    // 只给行政区码时按区县面填色；只认湖州本地码，省级预警不整片刷色
+    readAdcodes(area?.geocode).forEach((code) => {
+      const short = code.slice(0, 6)
+      if (!short.startsWith('3305')) return
+      const feature = countyFeatureMap.get(Number(code))
+        ?? countyFeatureMap.get(Number(`${short}000`))
+        ?? countyFeatureMap.get(Number(short))
+      const geometry = feature?.getGeometry()
+      if (geometry) geometries.push(geometry.clone())
+    })
+  }
+  return geometries
+}
+
+/** 同一块区域的「身份」：优先行政区码，其次多边形/圆串本身，用来做区域去重 */
+const alertAreaKey = (item: WarningItem) => {
+  const area = item.info?.area
+  return String(area?.geocode || area?.polygon || area?.circle || item.identifier || '').trim()
+}
+
+/** 按预警列表重建「预警影响区域」填色层 */
+const syncAlertAreas = () => {
+  if (!alertAreaSource) return
+
+  // 同一块区域可能同时挂着多条不同等级的预警：只保留最高等级，
+  // 否则半透明面互相叠加会混成看不出的颜色
+  const byArea = new Map<string, { level: string; rank: number; item: WarningItem }>()
+  const source = props.warnings ?? []
+  source.forEach((item) => {
+    const level = String(item.info?.severity || '').toLowerCase()
+    if (!(level in ALERT_AREA_RANK)) return
+    const key = alertAreaKey(item)
+    if (!key) return
+    const rank = ALERT_AREA_RANK[level]
+    const previous = byArea.get(key)
+    if (previous && previous.rank <= rank) return
+    byArea.set(key, { level, rank, item })
+  })
+
+  const features: Feature<Geometry>[] = []
+  // 等级低的先画，红色最后画、压在顶层
+  Array.from(byArea.values())
+    .sort((a, b) => b.rank - a.rank)
+    .forEach(({ level, item }) => {
+      const style = createAlertAreaStyle(level)
+      buildAlertAreaGeometries(item).forEach((geometry) => {
+        const feature = new Feature({ geometry })
+        feature.setStyle(style)
+        features.push(feature)
+      })
+    })
+
+  alertAreaSource.clear(true)
+  alertAreaSource.addFeatures(features)
+}
+
+/** 行业风险点数量多（湖州范围内实测近 2000 个），图标比预警图标小一档 */
+const riskPointIconHeight = () => Math.max(14, Math.round(warningIconHeight() * 0.55))
+
+/** 按风险点列表重建行业图标层（图标与左侧「行业底座」一致） */
+const syncRiskPoints = async () => {
+  if (!riskPointSource) return
+  const source = riskPointSource
+  const points = props.riskPoints ?? []
+  if (!points.length) {
+    source.clear(true)
+    return
+  }
+
+  const height = riskPointIconHeight()
+  const features: Feature<Geometry>[] = []
+  for (const point of points) {
+    const image = point.icon ? await loadMapIcon(point.icon) : null
+    if (!image) continue
+    const feature = new Feature({
+      geometry: new Point(fromLonLat([point.lon, point.lat])),
+    })
+    feature.setProperties({ riskPointName: point.name, industryKey: point.industryKey })
+    feature.setStyle(
+      new Style({
+        image: new Icon({
+          img: image,
+          scale: height / Math.max(1, image.naturalHeight),
+          anchor: [0.5, 1],
+        }),
+      }),
+    )
+    features.push(feature)
+  }
+
+  // 异步加载图标过程中列表可能已更新，只有仍是同一个 source 才写回
+  if (riskPointSource !== source) return
+  source.clear(true)
+  source.addFeatures(features)
+}
 
 /** 把一条预警解析成落点：polygon → circle → geocode 区县质心 */
 const resolveWarningPlacement = (item: WarningItem): WarningPlacement | null => {
@@ -269,7 +447,7 @@ const syncWarningFeatures = async () => {
   const height = warningIconHeight()
   const features: Feature<Geometry>[] = []
   for (const placement of placements) {
-    const image = placement.iconUrl ? await loadWarningIcon(placement.iconUrl) : null
+    const image = placement.iconUrl ? await loadMapIcon(placement.iconUrl) : null
     const feature = new Feature({
       geometry: new Point(fromLonLat([placement.lon, placement.lat])),
     })
@@ -352,7 +530,7 @@ const createMap = async () => {
   const projection = rawMap.getView().getProjection()
   const readOptions = { dataProjection: 'EPSG:4326', featureProjection: projection }
 
-  const [boundaryData, countyData] = await Promise.all([
+  const [boundaryData, countyData, townData] = await Promise.all([
     fetch(BOUNDARY_URL).then((res) => {
       if (!res.ok) throw new Error(`市界数据加载失败: ${res.status}`)
       return res.json()
@@ -361,10 +539,15 @@ const createMap = async () => {
       if (!res.ok) throw new Error(`区县数据加载失败: ${res.status}`)
       return res.json()
     }),
+    fetch(TOWN_URL).then((res) => {
+      if (!res.ok) throw new Error(`乡镇数据加载失败: ${res.status}`)
+      return res.json()
+    }),
   ])
 
   boundaryFeatures = geoJsonFormat.readFeatures(boundaryData, readOptions) as Feature<Geometry>[]
   countyFeatures = geoJsonFormat.readFeatures(countyData, readOptions) as Feature<Geometry>[]
+  townFeatures = geoJsonFormat.readFeatures(townData, readOptions) as Feature<Geometry>[]
   countyFeatures.forEach((feature) => {
     const adcode = Number(feature.get('adcode'))
     if (!Number.isFinite(adcode)) return
@@ -377,13 +560,22 @@ const createMap = async () => {
     }
   })
 
-  rawMap.addLayer(
-    new VectorLayer({
-      source: new VectorSource({ features: countyFeatures }),
-      style: countyStyle,
-      zIndex: 18,
-    }),
-  )
+  // 乡镇界压在区县界之下，默认隐藏，由「乡镇界」开关控制
+  townLayer = new VectorLayer({
+    source: new VectorSource({ features: townFeatures }),
+    style: townStyle,
+    zIndex: 17,
+    visible: props.showTown,
+  })
+  rawMap.addLayer(townLayer)
+
+  countyLayer = new VectorLayer({
+    source: new VectorSource({ features: countyFeatures }),
+    style: countyStyle,
+    zIndex: 18,
+    visible: props.showCounty,
+  })
+  rawMap.addLayer(countyLayer)
 
   rawMap.addLayer(
     new VectorLayer({
@@ -398,6 +590,28 @@ const createMap = async () => {
     new VectorLayer({
       source: riskSource,
       zIndex: 30,
+      updateWhileAnimating: true,
+      updateWhileInteracting: true,
+    }),
+  )
+
+  // 预警影响区域填色：压在风险面(30)之上、预警图标(40)之下，按红橙黄蓝上色
+  alertAreaSource = new VectorSource<Feature<Geometry>>({ features: [] })
+  rawMap.addLayer(
+    new VectorLayer({
+      source: alertAreaSource,
+      zIndex: 35,
+      updateWhileAnimating: true,
+      updateWhileInteracting: true,
+    }),
+  )
+
+  // 行业风险点：行业图标，压在预警图标(40)之下
+  riskPointSource = new VectorSource<Feature<Geometry>>({ features: [] })
+  rawMap.addLayer(
+    new VectorLayer({
+      source: riskPointSource,
+      zIndex: 38,
       updateWhileAnimating: true,
       updateWhileInteracting: true,
     }),
@@ -423,19 +637,17 @@ const createMap = async () => {
     if (target) target.style.cursor = hit ? 'pointer' : 'default'
   })
 
-  if (emptyTipRef.value) {
-    emptyTipOverlay = new Overlay({
-      element: emptyTipRef.value,
-      positioning: 'center-center',
-      stopEvent: false,
-      offset: [0, 0],
-    })
-    rawMap.addOverlay(emptyTipOverlay)
-  }
-
   syncRiskFeatures()
   void syncWarningFeatures()
-  fitBoundary()
+  // 预警区域填色与图标同源，拿到预警后一起补画
+  syncAlertAreas()
+  // 行业风险点（行业底座数据源）
+  void syncRiskPoints()
+  // 地图控制组：裁边遮罩 + 区县/乡镇名称浮层
+  syncClipMask()
+  buildNameOverlays()
+  // 地区选择：默认全市；如果进入页面时已选中区县，直接贴合到区县
+  applyRegion(props.regionKey ?? 'huzhou', false)
   loading.value = false
 
   resizeObserver = new ResizeObserver(() => {
@@ -455,7 +667,7 @@ const TARGET_HEIGHT_RATIO = 0.78
 const MAX_WIDTH_RATIO = 0.56
 const TARGET_CENTER_Y_RATIO = 0.52
 
-const fitBoundary = () => {
+const fitCityView = (animate = false) => {
   if (!rawMap) return
   const view = rawMap.getView()
   const size = rawMap.getSize()
@@ -478,8 +690,201 @@ const fitBoundary = () => {
   const centerY =
     (extent[1] + extent[3]) / 2 + (TARGET_CENTER_Y_RATIO - 0.5) * viewportHeight * resolution
 
-  view.setResolution(resolution)
-  view.setCenter([centerX, centerY])
+  if (!animate) {
+    view.setResolution(resolution)
+    view.setCenter([centerX, centerY])
+    return
+  }
+  view.animate({ resolution, center: [centerX, centerY], duration: 420 })
+}
+
+/** 地区选择：区县 key → 区县全称；全市返回空串 */
+const regionCountyName = (key: HuzhouRegionKey) =>
+  HUZHOU_REGION_OPTIONS.find((option) => option.key === key)?.countyName || ''
+
+/** 把要素拆成多边形环，供「下钻遮罩」与「裁边遮罩」共用 */
+const boundaryRingsOf = (features: Feature<Geometry>[]): number[][][] => {
+  const rings: number[][][] = []
+  features.forEach((feature) => {
+    const geometry = feature.getGeometry() as any
+    if (!geometry) return
+    if (geometry.getType() === 'MultiPolygon') {
+      geometry.getCoordinates().forEach((polygon: number[][][]) => polygon.forEach((ring: number[][]) => rings.push(ring)))
+    } else if (geometry.getType() === 'Polygon') {
+      geometry.getCoordinates().forEach((ring: number[][]) => rings.push(ring))
+    }
+  })
+  return rings
+}
+
+/** 外环取湖州范围再外扩一大圈保证覆盖全屏，holes 为挖空区域 */
+const buildMaskFeature = (holes: number[][][]): Feature<Geometry> | null => {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  boundaryFeatures.forEach((feature) => {
+    const extent = feature.getGeometry()?.getExtent()
+    if (!extent) return
+    minX = Math.min(minX, extent[0])
+    minY = Math.min(minY, extent[1])
+    maxX = Math.max(maxX, extent[2])
+    maxY = Math.max(maxY, extent[3])
+  })
+  if (!Number.isFinite(minX)) return null
+
+  const spanX = maxX - minX
+  const spanY = maxY - minY
+  const outer = [
+    [minX - spanX, minY - spanY],
+    [maxX + spanX, minY - spanY],
+    [maxX + spanX, maxY + spanY],
+    [minX - spanX, maxY + spanY],
+    [minX - spanX, minY - spanY],
+  ]
+  return new Feature({ geometry: new Polygon([outer, ...holes]) })
+}
+
+/** 「地图裁边」：市界以外压暗，关掉时移除遮罩 */
+const syncClipMask = () => {
+  const map = rawMap
+  if (!map) return
+  if (!props.showClip) {
+    if (clipMaskLayer && map.getLayers().getArray().includes(clipMaskLayer)) map.removeLayer(clipMaskLayer)
+    clipMaskLayer = null
+    return
+  }
+  const maskFeature = buildMaskFeature(boundaryRingsOf(boundaryFeatures))
+  if (!maskFeature) return
+  if (!clipMaskLayer) {
+    clipMaskLayer = new VectorLayer({
+      source: new VectorSource({ features: [maskFeature] }),
+      style: new Style({ fill: new Fill({ color: CLIP_MASK_COLOR }) }),
+      zIndex: 44,
+    })
+    map.addLayer(clipMaskLayer)
+  } else {
+    clipMaskLayer.setSource(new VectorSource({ features: [maskFeature] }))
+    if (!map.getLayers().getArray().includes(clipMaskLayer)) map.addLayer(clipMaskLayer)
+  }
+}
+
+/** 区县名 / 乡镇名浮层：显示时在几何中心放一个文本 Overlay */
+const buildNameOverlays = () => {
+  const map = rawMap
+  if (!map) return
+  nameOverlays.splice(0).forEach((overlay) => map.removeOverlay(overlay))
+  if (!props.showCountyName && !props.showTownName) return
+
+  const addLabel = (feature: Feature<Geometry>, className: string, text: string) => {
+    const extent = feature.getGeometry()?.getExtent()
+    if (!extent || !Number.isFinite(extent[0]) || !text) return
+    const element = document.createElement('div')
+    element.className = className
+    element.textContent = text
+    const overlay = new Overlay({
+      element,
+      position: [(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2],
+      positioning: 'center-center',
+      stopEvent: false,
+    })
+    map.addOverlay(overlay)
+    nameOverlays.push(overlay)
+  }
+
+  if (props.showCountyName) {
+    countyFeatures.forEach((feature) => addLabel(feature, 'hazard-county-name', String(feature.get('NAME') || '')))
+  }
+  if (props.showTownName) {
+    townFeatures.forEach((feature) => addLabel(feature, 'hazard-town-name', String(feature.get('NAME') || '')))
+  }
+}
+
+/** 地区选择的下钻强调：压暗其余区县 + 描边选中区县（与新能源页观感一致） */
+const updateRegionHighlight = (targetName: string) => {
+  const map = rawMap
+  if (!map) return
+  const matched = targetName
+    ? countyFeatures.filter((feature) => String(feature.get('NAME') || '').includes(targetName))
+    : []
+
+  if (!matched.length) {
+    if (regionMaskLayer && map.getLayers().getArray().includes(regionMaskLayer)) map.removeLayer(regionMaskLayer)
+    if (regionOutlineLayer && map.getLayers().getArray().includes(regionOutlineLayer)) map.removeLayer(regionOutlineLayer)
+    regionMaskLayer = null
+    regionOutlineLayer = null
+    return
+  }
+
+  const rings = boundaryRingsOf(matched)
+  if (!rings.length) return
+  const maskFeature = buildMaskFeature(rings)
+  if (!maskFeature) return
+
+  if (!regionMaskLayer) {
+    regionMaskLayer = new VectorLayer({
+      source: new VectorSource({ features: [maskFeature] }),
+      style: new Style({ fill: new Fill({ color: REGION_MASK_COLOR }) }),
+      zIndex: 45,
+    })
+    map.addLayer(regionMaskLayer)
+  } else {
+    regionMaskLayer.setSource(new VectorSource({ features: [maskFeature] }))
+    if (!map.getLayers().getArray().includes(regionMaskLayer)) map.addLayer(regionMaskLayer)
+  }
+
+  const outlineFeature = new Feature({ geometry: matched[0].getGeometry() })
+  if (!regionOutlineLayer) {
+    regionOutlineLayer = new VectorLayer({
+      source: new VectorSource({ features: [outlineFeature] }),
+      style: new Style({
+        stroke: new Stroke({ color: 'rgba(120, 236, 255, 0.95)', width: 2.6 }),
+        fill: new Fill({ color: 'rgba(120, 236, 255, 0.10)' }),
+      }),
+      zIndex: 46,
+    })
+    map.addLayer(regionOutlineLayer)
+  } else {
+    regionOutlineLayer.setSource(new VectorSource({ features: [outlineFeature] }))
+    if (!map.getLayers().getArray().includes(regionOutlineLayer)) map.addLayer(regionOutlineLayer)
+  }
+}
+
+/** 应用地区选择：全市回到湖州视角，区县贴合区县范围 */
+const applyRegion = (key: HuzhouRegionKey, animate = false) => {
+  const countyName = regionCountyName(key)
+  updateRegionHighlight(countyName)
+  if (!countyName || !rawMap) {
+    fitCityView(animate)
+    return
+  }
+
+  const extents = countyFeatures
+    .filter((feature) => String(feature.get('NAME') || '').includes(countyName))
+    .map((feature) => feature.getGeometry()?.getExtent())
+    .filter((item): item is [number, number, number, number] => Boolean(item))
+  if (!extents.length || !rawMap) {
+    fitCityView(animate)
+    return
+  }
+  const extent = extents.reduce<[number, number, number, number]>(
+    (acc, item) => [
+      Math.min(acc[0], item[0]),
+      Math.min(acc[1], item[1]),
+      Math.max(acc[2], item[2]),
+      Math.max(acc[3], item[3]),
+    ],
+    extents[0],
+  )
+
+  const size = rawMap.getSize()
+  if (!size) return
+  rawMap.getView().fit(extent, {
+    // 左侧风险面板 / 行业底座会压住地图左半，给左侧多留一点空间
+    padding: [size[1] * 0.12, size[0] * 0.1, size[1] * 0.1, size[0] * 0.14],
+    maxZoom: 11,
+    duration: animate ? 420 : 0,
+  })
 }
 
 watch(
@@ -488,14 +893,36 @@ watch(
   { deep: true },
 )
 
-// 预警数据是异步拉取的，拿到后按经纬度补挂图标
+// 预警数据是异步拉取的，拿到后按经纬度补挂图标，并按等级给影响区域上色
 watch(
   () => props.warnings,
   () => {
     void syncWarningFeatures()
+    syncAlertAreas()
   },
   { deep: true },
 )
+
+// 行业风险点：行业底座勾选联动后重新落点
+watch(
+  () => props.riskPoints,
+  () => {
+    void syncRiskPoints()
+  },
+  { deep: true },
+)
+
+// 地区选择：切换时贴合对应范围并刷新下钻遮罩
+watch(
+  () => props.regionKey,
+  (key) => applyRegion(key ?? 'huzhou', true),
+)
+
+// 地图控制组开关
+watch(() => props.showCounty, (visible) => countyLayer?.setVisible(visible))
+watch(() => props.showTown, (visible) => townLayer?.setVisible(visible))
+watch(() => [props.showCountyName, props.showTownName], () => buildNameOverlays())
+watch(() => props.showClip, () => syncClipMask())
 
 onMounted(async () => {
   try {
@@ -510,13 +937,21 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
-  emptyTipOverlay = null
   riskSource = null
   warningSource = null
   warningLayer = null
+  alertAreaSource = null
+  riskPointSource = null
+  regionMaskLayer = null
+  regionOutlineLayer = null
+  clipMaskLayer = null
+  countyLayer = null
+  townLayer = null
+  nameOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
   countyFeatureMap.clear()
   countyCenterMap.clear()
   countyFeatures = []
+  townFeatures = []
   boundaryFeatures = []
   rawMap = null
   zjqxMap?.destroy()
@@ -528,11 +963,6 @@ onBeforeUnmount(() => {
   <div class="hazard-map">
     <div ref="mapContainer" class="hazard-map__canvas"></div>
 
-    <!-- 「无风险」浮签：仅在没有风险县时出现在湖州腹地 -->
-    <div ref="emptyTipRef" class="hazard-map__empty-tip" :class="{ 'is-hidden': riskCount > 0 }">
-      <span class="hazard-map__empty-tip-text">无风险</span>
-    </div>
-
     <div v-if="loading" class="hazard-map__status">风险预警数据加载中…</div>
     <div v-else-if="failed" class="hazard-map__status hazard-map__status--error">地图底图加载失败，请检查网络后刷新</div>
   </div>
@@ -542,6 +972,31 @@ onBeforeUnmount(() => {
 /* 天地图矢量底图统一转成深蓝暗色，与整屏大屏配色一致 */
 .hazard-base-tile-layer {
   filter: grayscale(100%) sepia(30%) invert(100%) saturate(270%);
+}
+
+/* 区县名 / 乡镇名浮层：元素由 document.createElement 创建，样式必须写在非 scoped 块里 */
+.hazard-county-name,
+.hazard-town-name {
+  position: relative;
+  z-index: 710;
+  display: inline-block;
+  width: max-content;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  line-height: 1.2;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.75);
+}
+
+.hazard-county-name {
+  color: #d6f1ff;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.hazard-town-name {
+  color: rgba(198, 226, 247, 0.85);
+  font-size: 11px;
 }
 </style>
 
@@ -560,35 +1015,7 @@ onBeforeUnmount(() => {
   inset: 0;
 }
 
-/* 无风险浮签：圆角矩形 + 虚线描边 + 半透明深色填充 */
-.hazard-map__empty-tip {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: clamp(0.3rem, 0.72vh, 0.55rem) clamp(0.85rem, 1.2vw, 1.4rem);
-  border: 1px dashed rgba(196, 222, 246, 0.62);
-  border-radius: clamp(0.28rem, 0.42vw, 0.45rem);
-  background: rgba(5, 22, 45, 0.42);
-  box-shadow: 0 0 0.6rem rgba(20, 70, 130, 0.26);
-  backdrop-filter: blur(1px);
-  transition: opacity 0.25s ease;
-}
-
-.hazard-map__empty-tip.is-hidden {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.hazard-map__empty-tip-text {
-  font-size: clamp(0.78rem, 0.86vw, 1.02rem);
-  font-weight: 500;
-  letter-spacing: 0.3em;
-  text-indent: 0.3em;
-  color: #cfe0f2;
-  text-shadow: 0 0 0.5rem rgba(150, 200, 245, 0.4);
-}
-
+/* 加载 / 失败提示 */
 .hazard-map__status {
   position: absolute;
   left: 50%;

@@ -1,5 +1,5 @@
 <template>
-  <div class="assess-page">
+  <div class="assess-page" :class="{ 'page-inactive': !isPageActive }">
     <!-- 一级 tab + 字段说明开关 -->
     <div class="primary-tabs">
       <button
@@ -7,6 +7,7 @@
         :key="tab.key"
         class="primary-tab"
         :class="{ active: activePrimary === tab.key }"
+        :disabled="loading"
         @click="handlePrimaryClick(tab)"
       >
         {{ tab.label }}
@@ -37,6 +38,14 @@
 
     <!-- 数据表格 -->
     <section class="data-panel">
+      <!-- 数据量提示 + 加载失败重试 -->
+      <div class="data-toolbar">
+        <span v-if="!loadError && tableRows.length > 0" class="result-count">共 {{ tableRows.length }} 条记录</span>
+        <span v-if="loadError" class="load-error">
+          加载失败：{{ loadError }}
+          <button class="retry-btn" :disabled="loading" @click="loadData">重试</button>
+        </span>
+      </div>
       <!-- 面板顶栏：仅二级 tab（仅昨日评估时显示） -->
       <div class="panel-header" v-if="activePrimary === 'yesterday'">
         <div class="secondary-tabs">
@@ -45,6 +54,7 @@
             :key="tab.key"
             class="secondary-tab"
             :class="{ active: activeSecondary === tab.key }"
+            :disabled="loading"
             @click="handleSecondaryClick(tab.key)"
           >
             {{ tab.label }}
@@ -58,10 +68,13 @@
         element-loading-background="rgba(3, 29, 66, 0.88)"
         class="assess-table"
       >
-        <!-- 昨日预报：普通 el-table + 多级表头（按模型分组） -->
+        <div class="table-wrap">
+        <Transition name="result-fade" mode="out-in">
+        <!-- 昨日预报：el-table + 多级表头（按模型分组）+ 分页，控制 DOM 行数 -->
         <el-table
           v-if="isForecast"
-          :data="tableRows"
+          :key="'forecast-' + resultVersion"
+          :data="pagedTableRows"
           height="100%"
           border
           class="forecast-table"
@@ -92,7 +105,7 @@
           </el-table-column>
         </el-table>
         <!-- 其他 tab：虚拟滚动表格，仅渲染可视区域行，适配千条级数据 -->
-        <el-auto-resizer v-else>
+        <el-auto-resizer v-else :key="'v2-' + resultVersion">
           <template #default="{ height, width }">
             <el-table-v2
               :data="tableRows"
@@ -106,13 +119,25 @@
             />
           </template>
         </el-auto-resizer>
+        </Transition>
+        </div>
+        <div class="assess-pagination" v-if="isForecast && tableRows.length > 0">
+          <el-pagination
+            v-model:current-page="currentPage"
+            v-model:page-size="pageSize"
+            :page-sizes="[100, 200, 500]"
+            :total="tableRows.length"
+            layout="total, sizes, prev, pager, next, jumper"
+            background
+          />
+        </div>
       </div>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import { storeToRefs } from "pinia";
 import type { Column } from "element-plus";
 import { getSJPGMoShiFile, getForecastData } from "@/api/queryPivot";
@@ -144,6 +169,15 @@ const { activePrimary } = storeToRefs(queryPivotStore);
 // 接口返回的原始数据（未映射），用于动态表头取键值
 const rawData = ref<Record<string, string>[]>([]);
 const loading = ref(false);
+const loadError = ref("");
+// keep-alive 失活时暂停流光边框动画，降低后台重绘
+const isPageActive = ref(true);
+// 请求竞态守卫：仅最后一次请求的结果允许写入
+let requestId = 0;
+// 结果过渡版本号 + 昨日预报分页
+const resultVersion = ref(0);
+const currentPage = ref(1);
+const pageSize = ref(100);
 
 // 仅「昨日评估 - 昨日实况」使用固定中文表头
 const isLive = computed(
@@ -238,23 +272,28 @@ function formatTime(t: string): string {
 
 // 按产品类型拉取评估文件内容并返回原始行数据
 async function fetchAssessData(prodCode: string): Promise<Record<string, string>[]> {
-  const res = await getForecastData({ prodCode });
-  const list = Array.isArray(res.DS) ? res.DS : [];
-  if (!list.length) return [];
-
-  // 从数据列表中找出 filePath 包含当前站点值的那一条
   const station = queryPivotStore.stationCode;
-  const matched =
-    list.find((item) =>
-      String((item as Record<string, unknown>)?.filePath ?? "").includes(station),
-    ) ?? list[0];
+  // 命中缓存时直接跳到第二阶段，避免重复 tab 打开时的串行请求瀑布
+  let filePath = queryPivotStore.getCachedFilePath(prodCode, station) ?? "";
+  if (!filePath) {
+    const res = await getForecastData({ prodCode });
+    const list = Array.isArray(res.DS) ? res.DS : [];
+    if (!list.length) return [];
 
-  const filePath =
-    String((matched as Record<string, unknown>)?.filePath ?? "").replace(
-      /\//g,
-      "@",
-    ) || "";
-  if (!filePath) return [];
+    // 从数据列表中找出 filePath 包含当前站点值的那一条
+    const matched =
+      list.find((item) =>
+        String((item as Record<string, unknown>)?.filePath ?? "").includes(station),
+      ) ?? list[0];
+
+    filePath =
+      String((matched as Record<string, unknown>)?.filePath ?? "").replace(
+        /\//g,
+        "@",
+      ) || "";
+    if (!filePath) return [];
+    queryPivotStore.setCachedFilePath(prodCode, station, filePath);
+  }
 
   const data = await getSJPGMoShiFile({ filePath });
   const ds = data.DS;
@@ -368,6 +407,13 @@ function isTableFixed(containerWidth: number): boolean {
 // 行数据：统一直接用原始接口字段
 const tableRows = computed(() => rawData.value);
 
+// 昨日预报分页切片：普通 el-table 只挂载当前页 DOM
+const pagedTableRows = computed(() => {
+  const size = pageSize.value
+  const start = (currentPage.value - 1) * size
+  return tableRows.value.slice(start, start + size)
+});
+
 // 各 tab 的字段说明 / 备注信息
 const tabNotes = computed<string[]>(() => {
   if (activePrimary.value === "today") {
@@ -465,6 +511,7 @@ function formatValue(prop: string, value: unknown): string {
 }
 
 function handleSecondaryClick(key: string) {
+  if (key === activeSecondary.value || loading.value) return;
   activeSecondary.value = key;
   loadData();
 }
@@ -477,23 +524,42 @@ function currentProdCode(): string {
 }
 
 async function loadData() {
+  const currentRequest = ++requestId;
   loading.value = true;
+  loadError.value = "";
   try {
-    rawData.value = await fetchAssessData(currentProdCode());
+    const data = await fetchAssessData(currentProdCode());
+    if (currentRequest !== requestId) return;
+    rawData.value = data;
+    currentPage.value = 1;
+    resultVersion.value += 1;
   } catch (error) {
-    console.error(error);
+    if (currentRequest !== requestId) return;
+    rawData.value = [];
+    loadError.value = (error as Error)?.message || "请求失败";
   } finally {
-    loading.value = false;
+    if (currentRequest === requestId) loading.value = false;
   }
 }
 
 // 一级 tab 切换时动态请求对应接口数据
 function handlePrimaryClick(tab: PrimaryTab) {
+  if (tab.key === activePrimary.value || loading.value) return;
   queryPivotStore.setActivePrimary(tab.key);
   loadData();
 }
 
 onMounted(loadData);
+
+onActivated(() => {
+  isPageActive.value = true;
+});
+onDeactivated(() => {
+  isPageActive.value = false;
+});
+onUnmounted(() => {
+  requestId += 1;
+});
 
 // 城市站点切换时联动刷新
 watch(
@@ -565,6 +631,17 @@ watch(
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.3s ease;
+}
+
+.page-inactive .primary-tab::before,
+.page-inactive .secondary-tab::before {
+  animation-play-state: paused;
+}
+
+.primary-tab:disabled,
+.secondary-tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
 }
 
 .primary-tab.active::before,
@@ -739,6 +816,70 @@ watch(
 }
 
 
+/* 数据量提示 / 加载失败重试 */
+.data-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-height: 1.4rem;
+}
+
+.result-count {
+  color: #6fb6e0;
+  font-size: clamp(0.72rem, 0.72vw, 0.85rem);
+}
+
+.load-error {
+  color: #ff9e9e;
+  font-size: clamp(0.72rem, 0.72vw, 0.85rem);
+}
+
+.retry-btn {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.6rem;
+  color: #cfe6f5;
+  background: rgba(42, 126, 255, 0.35);
+  border: 1px solid rgba(68, 210, 255, 0.5);
+  border-radius: 0.2rem;
+  cursor: pointer;
+}
+
+.retry-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.assess-pagination {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.35rem 0.5rem;
+  border-top: 1px solid rgba(42, 156, 238, 0.22);
+}
+
+.assess-pagination :deep(.el-pagination) {
+  --el-pagination-bg-color: #0a2d5c;
+  --el-pagination-button-bg-color: #0a2d5c;
+  --el-pagination-text-color: #cfe6f5;
+  --el-pagination-button-color: #cfe6f5;
+  --el-fill-color-blank: #0a2d5c;
+}
+
+.result-fade-enter-active,
+.result-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+.result-fade-enter-from,
+.result-fade-leave-to {
+  opacity: 0;
+}
+
 /* 数据面板 */
 .data-panel {
   position: relative;
@@ -805,6 +946,8 @@ watch(
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
   border: 1px solid rgba(42, 156, 238, 0.28);
   border-radius: 0.25rem;
   font-size: clamp(0.78rem, 0.8vw, 0.92rem);

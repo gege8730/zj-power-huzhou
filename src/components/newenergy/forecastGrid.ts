@@ -96,7 +96,8 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
   const loading = ref(false)
   const selectedDay = ref('')
   const grid = ref<ScmocPngGrid | null>(null)
-  /** 已解析过的格点场，来回切时次不重复下载 */
+  /** 已解析过的格点场，来回切时次不重复下载；上限 40，避免长时间播放后无界增长 */
+  const CACHE_LIMIT = 40
   const cache = new Map<string, ScmocPngGrid>()
   let serial = 0
   /** validTime 的单位：默认按小时（EC 3、SCMOC 1、WSP 0.25 都是小时），个别产品按分钟给 */
@@ -259,6 +260,12 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
       if (current !== serial) return
       normalizeProductGrid(parsed, options)
       cache.set(file.filePath, parsed)
+      // 超出上限时按插入顺序淘汰最旧的条目，保留当前时次
+      while (cache.size > CACHE_LIMIT) {
+        const oldest = [...cache.keys()].find((key) => key !== file.filePath)
+        if (!oldest) break
+        cache.delete(oldest)
+      }
       grid.value = parsed
       logFrame(file, parsed, options, validTimeInMinutes.value)
     } catch (error) {

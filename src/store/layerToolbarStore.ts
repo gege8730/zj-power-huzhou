@@ -22,6 +22,32 @@ import { getElectricLine, getThunderList, radarList } from '@/api/weather'
 import { getLightningTooltipHtml } from '@/utils/lightningTooltip'
 import towerIconUrl from '@/assets/gt2.png'
 
+/**
+ * 高频 pointermove 合并：同一动画帧内只保留最后一次坐标做一次命中测试。
+ * 地闪落点几百上千个，逐事件 forEachFeatureAtPixel 会明显拖慢拖动；这里用模块级 rAF 调度器。
+ */
+const scheduleHitTest = (() => {
+  let frame = 0
+  let pending: (() => void) | null = null
+  const flush = () => {
+    frame = 0
+    const task = pending
+    pending = null
+    task?.()
+  }
+  return (task: () => void) => {
+    pending = task
+    if (!frame) frame = requestAnimationFrame(flush)
+  }
+})()
+
+/** 鼠标事件回调里要用的坐标/像素要即时快照，不能等 rAF 时再读（事件对象会被复用） */
+const coalescePointerEvent = (event: any, run: (pixel: any, coordinate: any) => void) => {
+  const pixel = event.pixel
+  const coordinate = event.coordinate
+  scheduleHitTest(() => run(pixel, coordinate))
+}
+
 /** 图层工具栏类型 */
 export type LayerToolbarKey = 'radar' | 'lightning' | 'typhoon' | 'line'
 
@@ -229,8 +255,19 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
       closeToolbarLayer('lightning')
     }
   }
-  /** 输电线路渲染令牌，避免快速切换时旧请求覆盖新状态 */
+  /** 杆塔渲染令牌，避免快速切换时旧请求覆盖新状态 */
   let electricLineRenderToken = 0
+
+  /** 缩放触发的杆塔重渲染防抖：连续滚轮缩放时只在停手后重建一次图层 */
+  let electricLineZoomTimer: number | null = null
+  function debouncedTowerRender() {
+    if (electricLineZoomTimer) window.clearTimeout(electricLineZoomTimer)
+    electricLineZoomTimer = window.setTimeout(() => {
+      electricLineZoomTimer = null
+      // 保留原本「按缩放自动勾选杆塔 + 重渲染」的行为，只把触发时机合并到停手后
+      syncElectricLineTowerByZoom(true)
+    }, 140)
+  }
 
   /** 地图缩放监听，用于自动勾选/取消杆塔 */
   let electricLineZoomListenerKey: any = null
@@ -538,26 +575,30 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
     map.addOverlay(lightningTooltipOverlay)
     lightningPointerMoveListenerKey = map.on('pointermove', (event: any) => {
       if (!lightningLayer || !lightningTooltipOverlay) return
+      // 同帧多次 pointermove 只做一次命中测试，避免逐事件扫描全部地闪点
+      coalescePointerEvent(event, (pixel, coordinate) => {
+        const activeMap = getOpenLayersMap()
+        if (!activeMap || !lightningLayer || !lightningTooltipOverlay) return
+        const feature = activeMap.forEachFeatureAtPixel(
+          pixel,
+          (candidate: any) => candidate,
+          {
+            hitTolerance: 10,
+            layerFilter: (layer: any) => layer === lightningLayer,
+          },
+        ) as any
 
-      const feature = map.forEachFeatureAtPixel(
-        event.pixel,
-        (candidate: any) => candidate,
-        {
-          hitTolerance: 10,
-          layerFilter: (layer: any) => layer === lightningLayer,
-        },
-      ) as any
+        const element = lightningTooltipOverlay.getElement() as HTMLElement | undefined
+        if (!feature || feature.get('featureType') !== 'lightning' || !element) {
+          hideLightningTooltip()
+          return
+        }
 
-      const element = lightningTooltipOverlay.getElement() as HTMLElement | undefined
-      if (!feature || feature.get('featureType') !== 'lightning' || !element) {
-        hideLightningTooltip()
-        return
-      }
-
-      element.innerHTML = getLightningTooltipHtml(feature)
-      element.style.display = 'block'
-      lightningTooltipOverlay.setPosition(event.coordinate)
-      map.getTargetElement().style.cursor = 'pointer'
+        element.innerHTML = getLightningTooltipHtml(feature)
+        element.style.display = 'block'
+        lightningTooltipOverlay.setPosition(coordinate)
+        activeMap.getTargetElement().style.cursor = 'pointer'
+      })
     })
   }
 
@@ -641,7 +682,8 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
 
     unbindElectricLineZoomListener()
     electricLineZoomListenerKey = map.getView().on('change:resolution', () => {
-      syncElectricLineTowerByZoom(true)
+      // 缩放事件很密集，合并到防抖后再重建杆塔图层
+      debouncedTowerRender()
     })
   }
 
@@ -649,6 +691,10 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
     if (electricLineZoomListenerKey) {
       unByKey(electricLineZoomListenerKey)
       electricLineZoomListenerKey = null
+    }
+    if (electricLineZoomTimer) {
+      window.clearTimeout(electricLineZoomTimer)
+      electricLineZoomTimer = null
     }
   }
 
@@ -733,6 +779,11 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
     electricLineLoading.value = false
   }
 
+  /** 三种工具图层任一在加载中，供 MapStage 合并展示「更新中…」轻提示 */
+  const anyLayerLoading = computed(
+    () => radarLoading.value || lightningLoading.value || electricLineLoading.value,
+  )
+
   return {
     activeKeys,
     activeKey,
@@ -747,6 +798,7 @@ export const useLayerToolbarStore = defineStore('layerToolbar', () => {
     electricLineLoading,
     electricLineCategoryOptions,
     electricLineLegendVisible,
+    anyLayerLoading,
     isRadarActive,
     isLightningActive,
     isElectricLineActive,

@@ -197,10 +197,16 @@ function formatTime(time?: string) {
 
 .detail-row {
   display: grid;
-  grid-template-columns: 5rem 1fr;
+  /* 标签是固定四个汉字（发布单位/影响区域/预警内容/防御指南），用 5rem 在窄屏
+     会放不下、把字挤成两行，改成按内容宽度给列，只让正文列伸缩 */
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.7rem;
   margin-bottom: 0.75rem;
   line-height: 1.7;
+}
+
+.detail-row span {
+  white-space: nowrap;
 }
 
 .detail-row span {

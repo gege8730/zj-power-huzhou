@@ -7,3 +7,7 @@ build/
 .idea/
 .vscode/
 Thumbs.db
+
+# 调试临时文件：截图 / 改前改后副本 / 打包压缩包，一律不入库
+/tmp-*
+/*.zip
