@@ -49,7 +49,6 @@ import { ElMessage } from 'element-plus'
 import { useLayoutStore, useMapStore, useLayerToolbarStore, useWarningStore, useFactorAnalysisStore } from '@/store'
 import dayjs from 'dayjs'
 import { useRoute } from 'vue-router'
-import { toStaticResourceUrl } from '@/utils/resourceUrl'
 
 const store = useMapStore()
 const layoutStore = useLayoutStore()
@@ -136,9 +135,7 @@ function weatherIconCode(text: string): number {
 /** 按天气文字与时段生成 smart.zj121.com 图标 URL（与 mock 图标体系一致） */
 function weatherIconUrl(text: string, period: 'day' | 'night'): string {
   const folder = period === 'day' ? '08' : '20'
-  return toStaticResourceUrl(
-    `https://smart.zj121.com/static/ww_icons/fcst_ruler/type5/${folder}/${weatherIconCode(text)}.png`,
-  )
+  return `https://smart.zj121.com/static/ww_icons/fcst_ruler/type5/${folder}/${weatherIconCode(text)}.png`
 }
 const pdfPreviewVisible = ref(false)
 const previewFile = ref<MaterialFile | null>(null)

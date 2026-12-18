@@ -25,16 +25,16 @@ withDefaults(
 }
 
 .info-text {
+  flex: 1 1 0;
+  min-height: 0;
   margin: 0;
   color: #fff;
   font-size: var(--font-body);
   line-height: 1.7;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 </style>
 
