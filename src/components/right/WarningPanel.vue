@@ -89,15 +89,7 @@ import { ElMessage } from 'element-plus'
 import BasePanel from '../common/BasePanel.vue'
 import type { WarningTab, WarningSummaryRow } from '../../types/dashboard'
 import { useWarningStore } from '@/store'
-import iconRain from '@/assets/svg/icon-rain.png'
-import iconSnow from '@/assets/svg/icon-snow.png'
-import iconWind from '@/assets/svg/icon-wind.png'
-import iconCold from '@/assets/svg/icon-cold.png'
-import iconTyphoon from '@/assets/svg/icon-typhoon.png'
-import iconHot from '@/assets/svg/icon-hot.png'
-import iconThunderWind from '@/assets/svg/icon-thunder-wind.png'
-import iconLightning from '@/assets/svg/icon-lightning.png'
-import iconFog from '@/assets/svg/icon-fog.png'
+import { resolveWarningIcon } from '@/utils/warningIcon'
 
 const warningStore = useWarningStore()
 
@@ -160,62 +152,10 @@ const SEVERITY_COLUMNS = [
 ] as const
 
 /**
- * 灾种兜底图标（取自气象预警信号图）：接口 icon_url 缺失或不可用时按灾种名匹配。
- * 键名与接口 info.disaName 对齐，另留少量同义写法（降温/低温、雷雨大风等）。
+ * 行图标：右侧矩阵一行同时汇总四个等级，这里取该灾种在本地的任一等级信号图
+ * （灾种已识别即可，不要求等级命中），保证 14 个灾种与首页地图图标同一套。
  */
-const ICON_MAP: Record<string, string> = {
-  暴雨: iconRain,
-  大暴雨: iconRain,
-  特大暴雨: iconRain,
-  暴雪: iconSnow,
-  大雪: iconSnow,
-  中雪: iconSnow,
-  小雪: iconSnow,
-  大风: iconWind,
-  雷雨大风: iconThunderWind,
-  雷电: iconLightning,
-  高温: iconHot,
-  寒潮: iconCold,
-  降温: iconCold,
-  低温: iconCold,
-  // 霜冻/冰冻在气象预警信号里是雪花，不能借用寒潮的 ℃↓（那是降温语义）
-  霜冻: iconSnow,
-  冰冻: iconSnow,
-  台风: iconTyphoon,
-  大雾: iconFog,
-  浓雾: iconFog,
-  雾: iconFog,
-}
-
-/**
- * 按灾种名解析图标：先精确匹配，再按关键词兜底（「雷雨大风」先于「大风」，
- * 「暴雪」先于「雪」），都没命中返回空串，由调用方回退接口图标。
- */
-const ICON_KEYWORDS: Array<[string, string]> = [
-  ['雷雨大风', iconThunderWind],
-  ['暴雨', iconRain],
-  ['暴雪', iconSnow],
-  ['雷电', iconLightning],
-  ['大风', iconWind],
-  ['雪', iconSnow],
-  ['台风', iconTyphoon],
-  ['寒潮', iconCold],
-  ['降温', iconCold],
-  ['低温', iconCold],
-  // 霜冻/冰冻用雪花信号图（寒潮的 ℃↓ 是降温语义，放霜冻上会认错）
-  ['霜冻', iconSnow],
-  ['冰冻', iconSnow],
-  ['高温', iconHot],
-  ['雾', iconFog],
-]
-
-const resolveLocalIcon = (name: string) => {
-  const key = name.trim()
-  if (!key) return ''
-  if (ICON_MAP[key]) return ICON_MAP[key]
-  const hit = ICON_KEYWORDS.find(([word]) => key.includes(word))
-  return hit ? hit[1] : ''
-}
+const resolveLocalIcon = (name: string) => resolveWarningIcon({ info: { disaName: name, severity: 'Blue' } } as any)
 
 /**
  * 灾种 × 影响程度矩阵：
@@ -240,7 +180,7 @@ const matrixRows = computed(() => {
     })
     return {
       name: row.name,
-      // 本地预警信号图标优先（9 个灾种齐全），未收录的灾种再回退接口返回的图标
+      // 本地预警信号图标优先（14 个灾种 + 通用图齐全），不再依赖接口 icon_url
       icon: resolveLocalIcon(row.name) || row.icon || '',
       // 行总数 = 该灾种四个等级的条数之和，用于判断灾种名是否可点
       count: cells.reduce((sum, cell) => sum + cell.count, 0),
@@ -278,7 +218,7 @@ const emptyText = computed(() => {
 
 .warn-switch-label {
   color: #fff;
-  font-size: clamp(0.78rem, 0.85vw, 1rem);
+  font-size: var(--font-body);
   letter-spacing: 0.02em;
 }
 
@@ -323,7 +263,7 @@ const emptyText = computed(() => {
   border-radius: 0.18rem;
   background: linear-gradient(180deg, rgba(28, 92, 170, 0.9), rgba(16, 60, 124, 0.9));
   color: #fff;
-  font-size: clamp(0.72rem, 0.8vw, 0.95rem);
+  font-size: var(--font-label);
   letter-spacing: 0.04em;
   cursor: pointer;
   transition: filter 0.15s ease;
@@ -362,7 +302,7 @@ const emptyText = computed(() => {
 
 .warn-tab-name,
 .warn-tab-count {
-  font-size: clamp(0.62rem, 0.74vw, 0.9rem);
+  font-size: var(--font-label);
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -468,7 +408,7 @@ const emptyText = computed(() => {
 .warn-row-name {
   overflow: hidden;
   color: #fff;
-  font-size: clamp(0.78rem, 0.92vw, 1.1rem);
+  font-size: var(--font-body);
   letter-spacing: 0.03em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -487,7 +427,7 @@ const emptyText = computed(() => {
   background: none;
   color: rgba(223, 248, 255, 0.62);
   font: inherit;
-  font-size: clamp(0.8rem, 0.95vw, 1.15rem);
+  font-size: var(--font-body);
   font-weight: 600;
   line-height: 1.25;
   text-align: center;
@@ -542,7 +482,7 @@ const emptyText = computed(() => {
   align-items: center;
   justify-content: center;
   color: rgba(223, 248, 255, 0.6);
-  font-size: clamp(0.78rem, 0.9vw, 1.05rem);
+  font-size: var(--font-body);
 }
 
 .warn-row-unit {
@@ -583,7 +523,7 @@ const emptyText = computed(() => {
 .warn-area-title {
   margin-bottom: 0.4rem;
   color: #fff;
-  font-size: clamp(0.8rem, 0.85vw, 0.98rem);
+  font-size: var(--font-label);
   font-weight: 700;
 }
 
@@ -598,7 +538,7 @@ const emptyText = computed(() => {
   gap: 0.3rem;
   padding: 0.28rem 0;
   border-bottom: 1px solid rgba(90, 160, 230, 0.22);
-  font-size: clamp(0.72rem, 0.78vw, 0.9rem);
+  font-size: var(--font-small);
   line-height: 1.4;
 }
 

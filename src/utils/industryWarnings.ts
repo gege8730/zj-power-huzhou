@@ -9,7 +9,7 @@
  * 的 `polygon` / `circle` / `geocode` 里（解析逻辑复用 `@/utils/warningLocation`）。
  *
  * 这里只做三件事：
- * 1. 按灾种名归到「行业底座」的行业 key（山洪 / 地质 / 山塘河网 …），并把图标换成
+ * 1. 按灾种名归到「行业底座」的行业 key（山洪 / 地质 / 安全 / 文旅），并把图标换成
  *    项目自带的行业图标，保证地图上的图标与左侧「行业底座」完全一致；
  * 2. 只保留湖州范围的信号（行政区码 3305 开头 / 省级 / 落点在湖州外接框内）；
  * 3. 按行业底座的勾选状态过滤。
@@ -23,11 +23,7 @@ import { parseCircleCenter, parsePolygonCenter, readAdcodes } from '@/utils/warn
 const INDUSTRY_KEYWORDS: Record<string, string[]> = {
   flood: ['山洪'],
   geohazard: ['地质', '滑坡', '泥石流', '崩塌', '塌陷'],
-  rivernet: ['山塘', '河网', '水库', '水利'],
   safety: ['安全生产', '生产安全'],
-  urbandrain: ['内涝', '积水'],
-  sea: ['海域', '海洋', '海上'],
-  transport: ['交通', '运输', '道路'],
   culture: ['文化', '旅游', '景区'],
 }
 

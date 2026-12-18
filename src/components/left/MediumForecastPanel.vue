@@ -25,7 +25,7 @@ defineProps<{
 
 .update-time {
   color: rgb(178, 213, 249);
-  font-size: clamp(0.72rem, 0.78vw, 0.92rem);
+  font-size: var(--font-label);
   letter-spacing: 0.02em;
 }
 
@@ -33,7 +33,7 @@ defineProps<{
   flex: 0 0 auto;
   margin: 0;
   color: #fff;
-  font-size: clamp(0.6rem, 0.83vw, 1.02rem);
+  font-size: var(--font-body);
   line-height: 2.52;
   text-align: left;
   white-space: pre-line;

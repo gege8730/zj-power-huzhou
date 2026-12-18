@@ -22,6 +22,8 @@ import { HUZHOU_REGION_OPTIONS, type HuzhouRegionKey } from '@/constants/huzhouR
 import { getHazardLevelMeta, type HazardCountyRisk } from '@/types/geohazard'
 import type { WarningItem } from '@/store/warningStore'
 import type { IndustryRiskPoint } from '@/utils/industryRiskPoints'
+import { toStaticResourceUrl } from '@/utils/resourceUrl'
+import { resolveWarningIcon } from '@/utils/warningIcon'
 import {
   parseCircle,
   parseCircleCenter,
@@ -214,11 +216,11 @@ const syncRiskFeatures = () => {
 /** 预警图标的屏幕高度（px）：按渲染宽度轻微缩放，保证大屏够醒目、小屏不压地图 */
 const warningIconHeight = () => {
   const width = rawMap?.getSize()?.[0] ?? DESIGN_WIDTH
-  return Math.round(Math.min(52, Math.max(30, width / 40)))
+  return Math.round(Math.min(34, Math.max(22, width / 60)))
 }
 
 /** 同一坐标上多条预警时，按次序横向错开，避免图标完全重叠 */
-const WARNING_OVERLAP_STEP = 0.014
+const WARNING_OVERLAP_STEP = 0.009
 
 /** 图标缓存：同一张图标只解一次，避免反复 new Image（预警图标与行业图标共用） */
 const mapIconCache = new Map<string, HTMLImageElement>()
@@ -234,10 +236,11 @@ const loadImage = (url: string, crossOrigin: boolean) =>
   })
 
 const loadMapIcon = async (url: string) => {
-  const cached = mapIconCache.get(url)
+  const resourceUrl = toStaticResourceUrl(url)
+  const cached = mapIconCache.get(resourceUrl)
   if (cached) return cached
-  const image = (await loadImage(url, true)) ?? (await loadImage(url, false))
-  if (image) mapIconCache.set(url, image)
+  const image = (await loadImage(resourceUrl, true)) ?? (await loadImage(resourceUrl, false))
+  if (image) mapIconCache.set(resourceUrl, image)
   return image
 }
 
@@ -391,7 +394,7 @@ const syncRiskPoints = async () => {
 /** 把一条预警解析成落点：polygon → circle → geocode 区县质心 */
 const resolveWarningPlacement = (item: WarningItem): WarningPlacement | null => {
   const area = item.info?.area
-  const iconUrl = item.icon_url || item.icon_url2 || ''
+  const iconUrl = resolveWarningIcon(item)
   const title = item.info?.headline || item.display_type_name || '气象预警'
 
   let point = parsePolygonCenter(area?.polygon) ?? parseCircleCenter(area?.circle)

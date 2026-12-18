@@ -27,7 +27,7 @@ withDefaults(
 .info-text {
   margin: 0;
   color: #fff;
-  font-size: clamp(0.88rem, 0.98vw, 1.18rem);
+  font-size: var(--font-body);
   line-height: 1.7;
   text-align: left;
   overflow: hidden;

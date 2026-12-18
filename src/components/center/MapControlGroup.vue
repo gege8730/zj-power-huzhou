@@ -164,7 +164,7 @@ header {
   justify-content: space-between;
   margin-bottom: 0.5rem;
   color: #f7fbff;
-  font-size: clamp(0.72rem, 0.73vw, 0.9rem);
+  font-size: var(--font-label);
   font-weight: 800;
 }
 
@@ -213,7 +213,7 @@ header {
   align-items: center;
   gap: 0.38rem;
   color: #d8f2ff;
-  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-size: var(--font-small);
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
@@ -312,7 +312,7 @@ header {
   align-items: center;
   justify-content: center;
   color: #8fd4ff;
-  font-size: clamp(0.72rem, 0.72vw, 0.86rem);
+  font-size: var(--font-label);
   line-height: 1;
   background: transparent;
   cursor: pointer;
@@ -348,7 +348,7 @@ header {
   border: 1px solid rgba(29, 141, 233, 0.5);
   border-radius: 0.12rem;
   color: #cfeaff;
-  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-size: var(--font-small);
   white-space: nowrap;
   background: rgba(3, 52, 104, 0.55);
   cursor: pointer;

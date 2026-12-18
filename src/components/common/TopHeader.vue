@@ -592,9 +592,8 @@ h1 {
 }
 
 .user-menu {
-  position: relative;
-  display: flex;
-  align-items: center;
+  /* 右上角管理员头像与文字整体隐藏 */
+  display: none;
 }
 
 .user-trigger {

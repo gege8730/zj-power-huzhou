@@ -8,7 +8,8 @@
           :medium-forecast-text="mediumForecastText" :short-update-time="shortUpdateTime" :medium-update-time="mediumUpdateTime"
           :days="initData.forecastDays" :convection="store.isConvectionMode" />
         <MapStage :title="initData.mapTitle" :query-placeholder="initData.queryPlaceholder" :toolbar="initData.toolbar"
-          :active-toolbar="initData.activeToolbar" :layer-groups="initData.layerGroups" :timeline="initData.timeline" />
+          :active-toolbar="initData.activeToolbar" :layer-groups="initData.layerGroups" :timeline="initData.timeline"
+          :warnings="mapWarnings" />
         <!-- 强对流页面暂时不需要右侧栏，地图横向铺满；v-if 关闭渲染，恢复时去掉 v-if 即可 -->
         <RightSidebar v-if="!store.isConvectionMode" :warning="initData.warning" :similar-days="initData.similarDays"
           :similar-date="similarDate"
@@ -39,20 +40,50 @@ import RightSidebar from '../components/right/RightSidebar.vue'
 import PdfPreviewDialog from '../components/common/PdfPreviewDialog.vue'
 import rawMock from '../mock/dashboard.json'
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
-import { getTimeList, hzSmailDay, getDqByHz, getLongWeaHz, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics } from '@/api/weather'
+import { getTimeList, hzSmailDay, getDqByHz, getLongWeaHz, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics, getEffectiveWarningSignals } from '@/api/weather'
 import type { DashboardMock, MaterialFile } from '../types/dashboard'
 import { summarizeWarningAreas } from '@/utils/warningArea'
 import type { WarningAreaSource } from '@/utils/warningArea'
+import { toIndustryWarnings, type IndustryWarning } from '@/utils/industryWarnings'
 import { ElMessage } from 'element-plus'
-import { useLayoutStore, useMapStore, useLayerToolbarStore, useWarningStore } from '@/store'
+import { useLayoutStore, useMapStore, useLayerToolbarStore, useWarningStore, useFactorAnalysisStore } from '@/store'
 import dayjs from 'dayjs'
 import { useRoute } from 'vue-router'
+import { toStaticResourceUrl } from '@/utils/resourceUrl'
 
 const store = useMapStore()
 const layoutStore = useLayoutStore()
 const layerToolbarStore = useLayerToolbarStore()
 const warningStore = useWarningStore()
+const factorAnalysisStore = useFactorAnalysisStore()
 const route = useRoute()
+const industryWarnings = ref<IndustryWarning[]>([])
+
+/** 首页地图同时显示气象预警与行业预警信号，按信号标识去重 */
+const mapWarnings = computed(() => {
+  const seen = new Set<string>()
+  return [...warningStore.warnings, ...industryWarnings.value].filter((item) => {
+    const identifier = String(item.identifier || '').trim()
+    if (!identifier) return true
+    if (seen.has(identifier)) return false
+    seen.add(identifier)
+    return true
+  })
+})
+
+const loadIndustryWarnings = async () => {
+  try {
+    const response = await getEffectiveWarningSignals({
+      inCludeCancel: true,
+      isChildren: true,
+      includeExternal: false,
+    })
+    industryWarnings.value = toIndustryWarnings(response?.DS)
+  } catch (error) {
+    industryWarnings.value = []
+    console.warn('[DashboardView] 行业预警信号加载失败，地图仅显示气象预警', error)
+  }
+}
 
 const initData = ref(rawMock as unknown as DashboardMock)
 const similarDate = ref('相似日')
@@ -105,7 +136,9 @@ function weatherIconCode(text: string): number {
 /** 按天气文字与时段生成 smart.zj121.com 图标 URL（与 mock 图标体系一致） */
 function weatherIconUrl(text: string, period: 'day' | 'night'): string {
   const folder = period === 'day' ? '08' : '20'
-  return `https://smart.zj121.com/static/ww_icons/fcst_ruler/type5/${folder}/${weatherIconCode(text)}.png`
+  return toStaticResourceUrl(
+    `https://smart.zj121.com/static/ww_icons/fcst_ruler/type5/${folder}/${weatherIconCode(text)}.png`,
+  )
 }
 const pdfPreviewVisible = ref(false)
 const previewFile = ref<MaterialFile | null>(null)
@@ -210,6 +243,14 @@ const fetchData = async () => {
     if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
     initData.value.timeline = store.timeline.labels
     initData.value.mapTitle = store.maptitle
+    return
+  }
+  if (store.isHomeCloudProduct) {
+    await store.loadHomeCloudTimeline()
+    if (!isTimelineRequestCurrent(requestSerial, requestProductMode, requestSelection)) return
+    initData.value.timeline = store.timeline.labels
+    initData.value.mapTitle = store.maptitle
+    if (!initData.value.timeline.length) ElMessage.warning('云量预报暂无数据')
     return
   }
   if (store.isConvectionRiskView) {
@@ -669,10 +710,19 @@ onMounted(async () => {
   // 现在面板数据先并行跑起来，地图只等色标（渲染前置条件）就先出第一帧。
   const panelData = initAppData()
   const colorConfig = store.loadCurrentColorConfig()
-  // 强对流「风险」实况帧缺少数据时会回落到 initAppData 补拉的短临告警源，该场景仍需等它
-  if (store.isConvectionMode) await panelData
-  await colorConfig
-  await fetchData()
+  void loadIndustryWarnings()
+  // 强对流「风险·实况」帧缺少数据时会回落到 initAppData 补拉的短临告警源，
+  // 只有这一屏需要等它；其他强对流产品不等面板数据，先出地图第一帧
+  if (store.isConvectionMode && store.isConvectionRiskView && store.productMode === 'live') await panelData
+  try {
+    await colorConfig
+    await fetchData()
+  } finally {
+    void panelData
+    // 地图时间轴就绪后用空闲回调预取实况要素分析默认数据（气温 24 小时），
+    // 不再与地图请求争抢同源并发连接，用户稍后打开弹窗时缓存已就绪
+    scheduleIdlePrefetchAnalysis()
+  }
   void panelData
 })
 
@@ -680,25 +730,52 @@ onMounted(async () => {
 // 这里补拉一次，否则强对流「风险·实况」回来时就是空时间轴
 onActivated(() => {
   void fetchWaringData()
+  scheduleIdlePrefetchAnalysis()
 })
+
+/** 实况要素分析预取：空闲时触发，同一时刻只排一次，避免与地图首帧争抢并发连接 */
+let idlePrefetchHandle: number | null = null
+function scheduleIdlePrefetchAnalysis() {
+  if (typeof window === 'undefined') return
+  if (idlePrefetchHandle !== null) return
+  idlePrefetchHandle = window.requestIdleCallback
+    ? window.requestIdleCallback(() => {
+        idlePrefetchHandle = null
+        void factorAnalysisStore.prefetchDefaultAnalysis()
+      }, { timeout: 3000 })
+    : window.setTimeout(() => {
+        idlePrefetchHandle = null
+        void factorAnalysisStore.prefetchDefaultAnalysis()
+      }, 1200)
+}
 
 /**
  * 场景切换 / 要素切换都会触发色标 + 时间轴重载。两类 watch 用同一条防抖链，
  * 避免快速连续切换时重复请求；watcherRequestSerial 保证过期异步结果不覆盖当前选择。
  * 保留 fetchData 内部的 requestSerial / isTimelineRequestCurrent 双重守卫。
+ *
+ * 时序：色标与时间轴并行（色标已缓存时同帧命中）；短临告警只在「回到强对流」时补拉，
+ * 且仅「风险·实况」需要等它，其他强对流产品不等告警直接出图，避免被慢接口拖住。
  */
 const debouncedReloadMapData = debounce(() => {
   const serial = ++watcherRequestSerial
   const sceneAtStart = store.scene
   void (async () => {
     initData.value.mapTitle = store.maptitle
-    // 离开强对流时短临告警源会被清空（setScene），回来要先补回来
-    if (sceneAtStart === 'convection') await fetchWaringData()
-    if (serial !== watcherRequestSerial) return
-    // 场景切换会清空色标，回到常规场景必须重新拉一次
-    await store.loadCurrentColorConfig()
-    if (serial !== watcherRequestSerial) return
+    // 离开强对流时短临告警源会被清空（setScene），回到强对流要先补回来
+    const warningTask = sceneAtStart === 'convection' ? fetchWaringData() : Promise.resolve(null)
+    // 场景切换会清空色标，必须重新拉一次；与时间轴请求并行，不阻塞出图
+    const colorTask = store.loadCurrentColorConfig()
+    if (store.isConvectionRiskView && store.productMode === 'live') {
+      // 风险·实况：告警源是建帧依据，需要等告警返回后再拉时间轴
+      await warningTask
+      if (serial !== watcherRequestSerial) return
+    }
     await fetchData()
+    if (serial !== watcherRequestSerial) return
+    // 其余分支：告警与色标在后台补齐，不阻塞时间轴
+    void warningTask
+    void colorTask
   })()
 }, 120)
 

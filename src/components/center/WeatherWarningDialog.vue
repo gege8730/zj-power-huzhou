@@ -22,14 +22,14 @@
           @click="warningStore.openWarning(item)"
         >
           <span class="warning-rank">{{ index + 1 }}</span>
-          <img :src="item.icon_url || item.icon_url2" alt="" />
+          <img :src="resolveWarningIcon(item)" alt="" />
           <span class="warning-name">{{ item.info?.headline || item.display_type_name || '气象预警' }}</span>
           <span class="warning-time">{{ formatTime(item.sendTime || item.info?.effective) }}</span>
         </button>
       </aside>
       <section class="warning-detail">
         <div class="warning-detail-head">
-          <img :src="warningStore.currentWarning.icon_url || warningStore.currentWarning.icon_url2" alt="" />
+          <img :src="resolveWarningIcon(warningStore.currentWarning)" alt="" />
           <div>
             <h3>{{ warningStore.currentWarning.info?.headline || warningStore.currentWarning.display_type_name || '气象预警' }}</h3>
             <p>{{ formatTime(warningStore.currentWarning.sendTime || warningStore.currentWarning.info?.effective) }}</p>
@@ -60,6 +60,7 @@
 <script setup lang="ts">
 import dayjs from 'dayjs'
 import { useWarningStore } from '@/store'
+import { resolveWarningIcon } from '@/utils/warningIcon'
 
 const warningStore = useWarningStore()
 

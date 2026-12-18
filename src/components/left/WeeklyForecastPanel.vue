@@ -48,7 +48,7 @@ const props = withDefaults(
     listArray: any[];
     /** 底部小字提示，首页七天预报面板不显示 */
     showTip?: boolean;
-    /** 夜间风力文字，首页设计稿只保留风向 */
+    /** 夜间风力文字，默认显示在风向下方 */
     showWindLevel?: boolean;
   }>(),
   {
@@ -107,7 +107,6 @@ const option = computed(() => {
       right: '0%',
       top: '20%',
       bottom: '30%',
-      containLabel: true,
     },
     xAxis: {
       type: 'category',

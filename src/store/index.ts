@@ -27,3 +27,11 @@ export type { StationOption, PrimaryTabKey } from './queryPivotStore'
 
 export { useUserStore } from './userStore'
 export type { UserInfo } from './userStore'
+
+export { useFactorAnalysisStore } from './factorAnalysisStore'
+export type {
+  FactorAnalysisElement,
+  FactorAnalysisCurvePoint,
+  FactorAnalysisSeries,
+  FactorAnalysisStation,
+} from './factorAnalysisStore'

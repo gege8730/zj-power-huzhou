@@ -1,6 +1,6 @@
 <template>
   <BasePanel title="七天预报" class-name="seven-day" body-class="seven-body">
-    <WeeklyForecastPanel :listArray="days" :show-tip="false" :show-wind-level="false" />
+    <WeeklyForecastPanel :listArray="days" :show-tip="false" />
   </BasePanel>
 </template>
 
@@ -14,9 +14,9 @@ defineProps<{
 </script>
 
 <style scoped>
-/* 右栏三块高度比 238 : 134 : 437 */
+/* 右栏三块高度比 238 : 134 : 500，七天预报新增风力等级一行，适度加高该模块 */
 .seven-day {
-  flex: 437 1 0;
+  flex: 500 1 0;
   min-height: 0;
 }
 
@@ -25,15 +25,15 @@ defineProps<{
 }
 
 .seven-day :deep(.weekTitle) {
-  font-size: clamp(0.72rem, 0.86vw, 1.02rem);
+  font-size: var(--font-small);
 }
 
 .seven-day :deep(.weekDay) {
-  font-size: clamp(0.74rem, 0.9vw, 1.06rem);
+  font-size: var(--font-small);
 }
 
 .seven-day :deep(.home7_temp) {
-  font-size: clamp(0.72rem, 0.88vw, 1.04rem);
+  font-size: var(--font-label);
 }
 
 .seven-day :deep(.weatherIcon) {

@@ -6,7 +6,7 @@
  * - `getQJDwarnPoints`：各行业的风险点（带经纬度）
  *
  * 这里做三件事：
- * 1. 按 `sectorName` 把行业 ID 对到「行业底座」的 8 个行业 key（顺序与左侧面板一致）；
+ * 1. 按 `sectorName` 把行业 ID 对到「行业底座」的行业 key（顺序与左侧面板一致）；
  * 2. 用 `industrySectorId` 把风险点归到对应行业，并取经纬度；
  * 3. 只保留湖州范围（有行政区码看 3305 前缀，没有码看是否落在湖州外接框内）。
  */
@@ -145,7 +145,7 @@ export function toIndustryRiskPoints(rawSectors: unknown, rawPoints: unknown): I
  * 同一标签页内只拉一次；只缓存筛完湖州的部分（约 2000 条，几百 KB）。
  * v2：筛选口径改为「只认 regionCode」，旧缓存作废。
  */
-const CACHE_KEY = 'hzqx:industry-risk-points:v2'
+const CACHE_KEY = 'hzqx:industry-risk-points:v3'
 /** 缓存有效期：风险点相对静态，30 分钟内复用，超时重新拉取 */
 const CACHE_TTL_MS = 30 * 60 * 1000
 

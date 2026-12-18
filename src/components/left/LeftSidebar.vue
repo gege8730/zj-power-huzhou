@@ -165,9 +165,13 @@ const mediumUpdateTimeText = computed(
   z-index: 800;
 }
 
-/* 强对流专题只保留「要素叠加」一块，不能让它按比例铺满整列：
-   WeatherFactorsPanel 自身 flex:236 1 0 会把剩余空间全吃掉，这里改成固定高度 */
+/* 强对流专题只保留「要素叠加」模块，不铺设整列背景。 */
+.left-sidebar.is-convection {
+  height: auto;
+  align-self: start;
+}
+
 .left-sidebar.is-convection > :deep(.weather-factors) {
-  flex: 0 0 clamp(15rem, 24vh, 19rem);
+  flex: 0 0 auto;
 }
 </style>

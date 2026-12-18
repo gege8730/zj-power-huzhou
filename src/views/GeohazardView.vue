@@ -4,14 +4,12 @@ import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
 import TopHeader from '@/components/common/TopHeader.vue'
 import HazardMap from '@/components/center/HazardMap.vue'
-import WeatherWarningDialog from '@/components/center/WeatherWarningDialog.vue'
 import HazardRiskPanel from '@/components/left/HazardRiskPanel.vue'
 import IndustryBasePanel from '@/components/left/IndustryBasePanel.vue'
 import { INDUSTRY_BASE_KEYS } from '@/components/left/industryBaseShared'
 import HazardLegend from '@/components/right/HazardLegend.vue'
 import { getHazardForecast } from '@/api/geohazard'
 import { getIndustrySectors, getIndustryWarnPoints } from '@/api/industry'
-import { getEffectiveWarningSignals } from '@/api/weather'
 import { HUZHOU_REGION_OPTIONS, type HuzhouRegionKey } from '@/constants/huzhouRegions'
 import {
   readCachedIndustryRiskPoints,
@@ -19,18 +17,7 @@ import {
   writeCachedIndustryRiskPoints,
   type IndustryRiskPoint,
 } from '@/utils/industryRiskPoints'
-import { toIndustryWarnings, type IndustryWarning } from '@/utils/industryWarnings'
-import { useWarningStore } from '@/store'
-import type { WarningItem } from '@/store/warningStore'
 import type { HazardCountyRisk } from '@/types/geohazard'
-
-/** 气象预警与首页同源（/api/warningNow），共用 store 里的同一份数据 */
-const warningStore = useWarningStore()
-
-/** 点击地图上的预警图标时，复用首页那套详情弹窗 */
-const openWarningDetail = (item: WarningItem) => {
-  warningStore.openWarning(item)
-}
 
 /** 预警日期：默认取当天，与底部日期胶囊一致 */
 const currentDate = ref(dayjs().format('YYYY-MM-DD'))
@@ -78,37 +65,6 @@ const retryLoad = () => {
 }
 
 /**
- * 行业预警信号（地质 / 山洪 / 内涝 …）：走众创平台签名接口
- * `/WARNING_SIGNAL/getEffectiveWarningSignals`，按 info.area 的经纬度落到地图上。
- */
-const industrySignals = ref<IndustryWarning[]>([])
-
-const loadIndustrySignals = async () => {
-  try {
-    const response = await getEffectiveWarningSignals({
-      inCludeCancel: true,
-      isChildren: true,
-      includeExternal: false,
-    })
-    industrySignals.value = toIndustryWarnings(response?.DS)
-    if (import.meta.env.DEV) {
-      console.log('[GeohazardView] 行业预警信号原始数据:', response?.DS)
-      console.log('[GeohazardView] 落图行业预警:', industrySignals.value)
-    }
-  } catch (error) {
-    industrySignals.value = []
-    // 行业信号是叠加层：接口异常时地图仍显示气象预警，不影响主流程
-    console.warn('[GeohazardView] 行业预警信号加载失败，地图仅显示气象预警', error)
-  }
-}
-
-/** 行业底座勾选只做前端过滤：取消勾选立即隐藏对应行业的图标，不重复打接口 */
-const visibleIndustrySignals = computed(() => {
-  const keys = new Set(industryKeys.value)
-  return industrySignals.value.filter((item) => keys.has(item.industryKey))
-})
-
-/**
  * 行业风险点（行业底座真正的数据源）：
  * 先用 getQJDsectors 拿行业领域列表，用 sectorName 对到行业底座 key，
  * 再用 getQJDwarnPoints 拿风险点，按 industrySectorId 归到对应行业并筛出湖州。
@@ -152,31 +108,8 @@ const visibleRiskPoints = computed(() => {
   return riskPoints.value.filter((point) => keys.has(point.industryKey))
 })
 
-/**
- * 地图图标：气象预警在前、行业预警在后（后加入的画在上层，点击都能打开详情弹窗）。
- * 两套数据同源自预警发布系统，可能拿到同一条信号，按 identifier 去重避免图标叠两层。
- */
-const mapWarnings = computed(() => {
-  const seen = new Set<string>()
-  const merged: WarningItem[] = []
-  const push = (item: WarningItem) => {
-    const id = String(item.identifier || '').trim()
-    if (id) {
-      if (seen.has(id)) return
-      seen.add(id)
-    }
-    merged.push(item)
-  }
-  warningStore.warnings.forEach(push)
-  visibleIndustrySignals.value.forEach(push)
-  return merged
-})
-
 onMounted(() => {
   loadForecast()
-  // 预警图标与详情弹窗复用首页的 warningStore，进页面即拉一次
-  warningStore.loadWarnings()
-  void loadIndustrySignals()
   void loadRiskPoints()
 })
 </script>
@@ -200,7 +133,6 @@ onMounted(() => {
       <HazardMap
         class="hazard-layer__map"
         :counties="counties"
-        :warnings="mapWarnings"
         :risk-points="visibleRiskPoints"
         :region-key="regionKey"
         :show-county="showCounty"
@@ -208,7 +140,6 @@ onMounted(() => {
         :show-town="showTown"
         :show-town-name="showTownName"
         :show-clip="showClip"
-        @select-warning="openWarningDetail"
       />
 
       <!-- 左侧风险面板与控制列同处一行：flex 拉伸使两者高度一致，底边对齐 -->
@@ -308,8 +239,6 @@ onMounted(() => {
       <div class="hazard-layer__right">
         <HazardLegend />
       </div>
-
-      <WeatherWarningDialog />
     </div>
   </div>
 </template>

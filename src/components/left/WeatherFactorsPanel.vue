@@ -37,6 +37,7 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
   if (!store.isConvectionMode && store.factors[factorIndex]?.ele[optionIndex] === '') return
   store.setFactorOption(factorIndex, optionIndex)
 }
+
 </script>
 
 <style scoped>
@@ -75,7 +76,7 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
   position: relative;
   padding-left: 1.35rem;
   color: #c3e8f8;
-  font-size: clamp(0.82rem, 0.84vw, 1rem);
+  font-size: var(--font-body);
 }
 
 .factor-name::before {
@@ -100,7 +101,7 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
   min-width: 2rem;
   padding: 0.1rem 0.45rem;
   color: #ffffff;
-  font-size: clamp(0.7rem, 0.74vw, 0.9rem);
+  font-size: var(--font-label);
   text-align: center;
   cursor: pointer;
 }
@@ -136,4 +137,5 @@ const clickFactorOption = (factorIndex: number, optionIndex: number) => {
   min-width: 1.6rem;
   padding: 0.1rem 0.3rem;
 }
+
 </style>

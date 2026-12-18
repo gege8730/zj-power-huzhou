@@ -6,16 +6,19 @@
 
 <script setup lang="ts">
 import { nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue';
-import { fromLonLat, transform, transformExtent } from 'ol/proj';
+import { fromLonLat, toLonLat, transform, transformExtent } from 'ol/proj';
 import { getRenderPixel } from 'ol/render.js';
 import { apply as applyTransform } from 'ol/transform.js';
 import Feature from 'ol/Feature.js';
 import GeoJSON from 'ol/format/GeoJSON.js';
+import Point from 'ol/geom/Point.js';
 import VectorLayer from 'ol/layer/Vector.js';
 import VectorSource from 'ol/source/Vector.js';
 import ImageLayer from 'ol/layer/Image.js';
 import ImageStatic from 'ol/source/ImageStatic.js';
+import CircleStyle from 'ol/style/Circle.js';
 import Fill from 'ol/style/Fill.js';
+import Icon from 'ol/style/Icon.js';
 import Stroke from 'ol/style/Stroke.js';
 import Style from 'ol/style/Style.js';
 import {
@@ -29,16 +32,29 @@ import {
     DEFAULT_GRID_FIELD_LABEL_OPTIONS,
 } from '@zjqx/gridfield';
 import type { ColorScaleJson, ZJQXOpenLayersGridFieldLayerOptions, ClipGeometryInput } from '@zjqx/gridfield';
-import { useLayerToolbarStore, useLayoutStore, useMapControlGroupStore, useMapStore } from '@/store'
+import { useFactorAnalysisStore, useLayerToolbarStore, useLayoutStore, useMapControlGroupStore, useMapStore, useWarningStore } from '@/store'
+import type { WarningItem } from '@/store/warningStore'
+import { parseCircleCenter, parsePolygonCenter, readAdcodes } from '@/utils/warningLocation'
+import { toStaticResourceUrl } from '@/utils/resourceUrl'
+import { resolveWarningIcon } from '@/utils/warningIcon'
 
 const store = useMapStore()
 const layerToolbarStore = useLayerToolbarStore()
 const mapControlStore = useMapControlGroupStore()
 const layoutStore = useLayoutStore()
+const warningStore = useWarningStore()
+const factorAnalysisStore = useFactorAnalysisStore()
+const props = defineProps<{ warnings: WarningItem[] }>()
 
 const mapContainer = ref<HTMLElement | null>(null);
 let zjqxMap: InstanceType<typeof ZJQXMap> | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let appliedConvectionInset = 0
+let homeWarningSource: VectorSource<Feature> | null = null
+let homeWarningLayer: VectorLayer<VectorSource<Feature>> | null = null
+const warningCountyCenters = new Map<number, [number, number]>()
+const warningImageCache = new Map<string, Promise<HTMLImageElement | null>>()
+let warningRenderSerial = 0
 /** 组件内所有未自动回收的定时器/帧句柄，onUnmounted 时统一清理，避免卸载后仍回调 */
 const pendingTimeouts = new Set<number>()
 const pendingAnimationFrames = new Set<number>()
@@ -84,7 +100,7 @@ let regionMaskAnimation = 0
  * 右侧「南浔」站（120.42E）在原中心下会落到右侧面板底下看不见，
  * 东移约 0.17° 后五个代表站才全部落在可视区域里。
  */
-const INITIAL_MAP_CENTER: [number, number] = [30.7541, 119.96];
+const INITIAL_MAP_CENTER: [number, number] = [30.7541, 120.55];
 const NORMAL_MAP_ZOOM = 9.9;
 const FULLSCREEN_MAP_ZOOM = 10;
 const MAP_ZOOM_ANIMATION_DURATION = 260;
@@ -142,19 +158,19 @@ const convectionOutlineStyle = new Style({
 
 const normalizeConvectionKey = (value: unknown) => String(value ?? '').trim();
 
-const getConvectionFeatureKeys = (feature: any) => {
-    const properties = feature.getProperties();
-    return [
-        properties.NAME,
-        properties.TOWN,
-        properties.name,
-        properties.town,
-        properties.adcode,
-        properties.adminCode,
-        properties.GNID,
-        properties.code,
-    ].map(normalizeConvectionKey).filter(Boolean);
-};
+        const getConvectionFeatureKeys = (feature: any) => {
+            const properties = feature.getProperties();
+            return [
+                normalizeConvectionKey(properties.NAME),
+                normalizeConvectionKey(properties.TOWN),
+                normalizeConvectionKey(properties.name),
+                normalizeConvectionKey(properties.town),
+                normalizeConvectionKey(properties.adcode),
+                normalizeConvectionKey(properties.adminCode),
+                normalizeConvectionKey(properties.GNID),
+                normalizeConvectionKey(properties.code),
+            ].filter(Boolean);
+        };
 
 const closeRing = (ring: number[][]) => {
     if (!Array.isArray(ring) || ring.length < 3) return null;
@@ -204,6 +220,128 @@ const getOpenLayersMap = () => {
     return null
 }
 
+const resolveHomeWarningPoint = (item: WarningItem): [number, number] | null => {
+    const area = item.info?.area
+    const point = parsePolygonCenter(area?.polygon) ?? parseCircleCenter(area?.circle)
+    if (point) return point
+
+    for (const code of readAdcodes(area?.geocode)) {
+        const shortCode = code.slice(0, 6)
+        const center = warningCountyCenters.get(Number(code))
+            ?? warningCountyCenters.get(Number(`${shortCode}000`))
+            ?? warningCountyCenters.get(Number(shortCode))
+        if (center) return center
+    }
+    return null
+}
+
+const loadHomeWarningImage = (url: string) => {
+    const resourceUrl = toStaticResourceUrl(url)
+    const cached = warningImageCache.get(resourceUrl)
+    if (cached) return cached
+
+    const imagePromise = new Promise<HTMLImageElement | null>((resolve) => {
+        const image = new Image()
+        image.crossOrigin = 'anonymous'
+        image.onload = () => resolve(image)
+        image.onerror = () => {
+            const fallback = new Image()
+            fallback.onload = () => resolve(fallback)
+            fallback.onerror = () => resolve(null)
+            fallback.src = url
+        }
+        image.src = resourceUrl
+    })
+    warningImageCache.set(resourceUrl, imagePromise)
+    return imagePromise
+}
+
+const warningLevelColor = (severity?: string) => ({
+    red: '#fa5151',
+    orange: '#ff8f1f',
+    yellow: '#ffd859',
+    blue: '#4aa8ff',
+}[String(severity || '').toLowerCase()] || '#4aa8ff')
+
+const syncHomeWarningFeatures = async () => {
+    const source = homeWarningSource
+    if (!source) return
+
+    const serial = ++warningRenderSerial
+    const warnings = !store.isConvectionMode && warningStore.showNoticeIcons ? props.warnings : []
+    const placements = warnings
+        .map((item) => ({ item, point: resolveHomeWarningPoint(item) }))
+        .filter((entry): entry is { item: WarningItem; point: [number, number] } => Boolean(entry.point))
+    const iconHeight = Math.round(Math.min(34, Math.max(22, (getOpenLayersMap()?.getSize()?.[0] ?? 1920) / 60)))
+    const occupied = new Map<string, number>()
+    const features: Feature[] = []
+
+    for (const { item, point } of placements) {
+        const key = `${point[0].toFixed(2)},${point[1].toFixed(2)}`
+        const slot = occupied.get(key) ?? 0
+        occupied.set(key, slot + 1)
+        const lon = point[0] + slot * 0.009
+        const iconUrl = resolveWarningIcon(item)
+        const image = iconUrl ? await loadHomeWarningImage(iconUrl) : null
+        const feature = new Feature({
+            geometry: new Point(fromLonLat([lon, point[1]])),
+            warningItem: item,
+        })
+        feature.setStyle(new Style({
+            image: image
+                ? new Icon({ img: image, scale: iconHeight / Math.max(1, image.naturalHeight), anchor: [0.5, 1] })
+                : new CircleStyle({
+                    radius: iconHeight / 4,
+                    fill: new Fill({ color: warningLevelColor(item.info?.severity) }),
+                    stroke: new Stroke({ color: '#ffffff', width: 1.2 }),
+                }),
+        }))
+        features.push(feature)
+    }
+
+    if (serial !== warningRenderSerial || homeWarningSource !== source) return
+    source.clear(true)
+    source.addFeatures(features)
+}
+
+const handleHomeWarningClick = (event: any) => {
+    const map = getOpenLayersMap()
+    if (!map || !homeWarningLayer) return
+    const feature = map.forEachFeatureAtPixel(
+        event.pixel,
+        (candidate: Feature) => candidate,
+        { layerFilter: (candidate: any) => candidate === homeWarningLayer, hitTolerance: 4 },
+    ) as Feature | undefined
+    const warning = feature?.get('warningItem') as WarningItem | undefined
+    if (warning) warningStore.openWarning(warning)
+}
+
+/** 点击地图任意点弹出「实况要素分析」；点到预警图标时交给预警弹窗，不重复弹分析窗 */
+const handleMapAnalysisClick = (event: any) => {
+    const map = getOpenLayersMap()
+    // 仅首页常规要素场景弹出「实况要素分析」，强对流专题点击不触发
+    if (!map || store.isConvectionMode) return
+    if (homeWarningLayer) {
+        const hitWarning = map.forEachFeatureAtPixel(
+            event.pixel,
+            () => true,
+            { layerFilter: (candidate: any) => candidate === homeWarningLayer, hitTolerance: 4 },
+        )
+        if (hitWarning) return
+    }
+    const lonLat = toLonLat(event.coordinate) as [number, number]
+    if (!Array.isArray(lonLat) || lonLat.length < 2) return
+    const [lng, lat] = lonLat
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+    factorAnalysisStore.openAnalysis(lng, lat)
+}
+
+watch(
+    () => [props.warnings, warningStore.showNoticeIcons, store.isConvectionMode],
+    () => { void syncHomeWarningFeatures() },
+    { immediate: true },
+)
+
 const updateMapSize = () => {
     const map = getOpenLayersMap()
     map?.updateSize?.()
@@ -212,6 +350,7 @@ const updateMapSize = () => {
 const updateMapSizeDuringLayoutTransition = () => {
     nextTick(() => {
         updateMapSize()
+        syncConvectionMapInset()
         trackTimeout(updateMapSize, 80)
         trackTimeout(updateMapSize, LAYOUT_TRANSITION_DURATION)
     })
@@ -222,11 +361,37 @@ const getOpenLayersView = () => {
     return map?.getView?.() || null
 }
 
+const getConvectionInset = () => {
+    if (!store.isConvectionMode || layoutStore.isMapFullscreen) return 0
+    const stage = mapContainer.value?.closest('.map-stage')
+    return stage?.getBoundingClientRect().left ?? 0
+}
+
+const syncConvectionMapInset = () => {
+    const inset = getConvectionInset()
+    const delta = inset - appliedConvectionInset
+    if (Math.abs(delta) < 0.5) return
+
+    const view = getOpenLayersView() as any
+    const center = view?.getCenter?.()
+    const resolution = view?.getResolution?.()
+    if (!center || !Number.isFinite(resolution)) return
+
+    view.setCenter([center[0] - delta * resolution, center[1]])
+    appliedConvectionInset = inset
+}
+
 const setMapZoom = (zoom: number, animate = true) => {
     const view = getOpenLayersView() as any
     if (!view) return
 
-    const center = fromLonLat([INITIAL_MAP_CENTER[1], INITIAL_MAP_CENTER[0]])
+    const cityCenter = fromLonLat([INITIAL_MAP_CENTER[1], INITIAL_MAP_CENTER[0]])
+    const inset = getConvectionInset()
+    const resolution = view.getResolutionForZoom?.(zoom) ?? view.getResolution?.()
+    const center = Number.isFinite(resolution)
+        ? [cityCenter[0] - inset * resolution, cityCenter[1]]
+        : cityCenter
+    appliedConvectionInset = inset
 
     if (animate && typeof view.animate === 'function') {
         view.animate({
@@ -391,6 +556,10 @@ onMounted(async () => {
             resizeObserver.observe(mapContainer.value)
         }
         updateMapSizeDuringLayoutTransition()
+        // 首屏初始化时地图容器尺寸可能仍在随 grid 布局/字体加载变化，
+        // OpenLayers 只在初始化时按当时尺寸套用 center/zoom；尺寸变化后若不重设视角，
+        // 刷新进首页就会出现湖州偏左下的错位。这里在首屏布局稳定后回到默认全市视角。
+        trackTimeout(() => refreshMapView(false), LAYOUT_TRANSITION_DURATION)
 
         // 两个 geojson 互不依赖，并行拉取以避免串行等待叠加首屏耗时
         const [adminBoundary, townBoundary] = await Promise.all([
@@ -405,6 +574,56 @@ onMounted(async () => {
                     return res.json();
                 }),
         ]);
+
+        const mainMap = getOpenLayersMap();
+        const mapProjection = mainMap?.getView?.().getProjection?.();
+        const projectedTownFeatures = mapProjection
+            ? geoJsonFormat.readFeatures(convertBoundaryLinesToPolygons(townBoundary), {
+                dataProjection: 'EPSG:4326',
+                featureProjection: mapProjection,
+            }) as Feature[]
+            : [];
+        const countyBounds = new Map<string, [number, number, number, number]>();
+        projectedTownFeatures.forEach((feature) => {
+            const adcode = String(feature.get('GNID') || feature.get('adcode') || '').trim();
+            const countyCode = adcode.slice(0, 6);
+            if (!/^\d{6}$/.test(countyCode)) return;
+            const extent = feature.getGeometry()?.getExtent();
+            if (!extent) return;
+            const previous = countyBounds.get(countyCode);
+            countyBounds.set(countyCode, previous
+                ? [
+                    Math.min(previous[0], extent[0]),
+                    Math.min(previous[1], extent[1]),
+                    Math.max(previous[2], extent[2]),
+                    Math.max(previous[3], extent[3]),
+                ]
+                : [extent[0], extent[1], extent[2], extent[3]]);
+        });
+        if (mapProjection) {
+            countyBounds.forEach((extent, countyCode) => {
+                const center = transform(
+                    [(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2],
+                    mapProjection,
+                    'EPSG:4326',
+                ) as [number, number];
+                [countyCode, `${countyCode}000`, `${countyCode}000000`]
+                    .forEach((code) => warningCountyCenters.set(Number(code), center));
+            });
+        }
+        if (mainMap) {
+            homeWarningSource = new VectorSource({ features: [] });
+            homeWarningLayer = new VectorLayer({
+                source: homeWarningSource,
+                zIndex: 650,
+                updateWhileAnimating: true,
+                updateWhileInteracting: true,
+            });
+            mainMap.addLayer(homeWarningLayer);
+            mainMap.on('singleclick', handleHomeWarningClick);
+            mainMap.on('singleclick', handleMapAnalysisClick);
+            void syncHomeWarningFeatures();
+        }
 
         let layer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
         let visibilityValueLayer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
@@ -422,7 +641,10 @@ onMounted(async () => {
             const fillEnabled = options.fillEnabled ?? mapControlStore.gridFillEnabled
             const borderEnabled = options.borderEnabled ?? mapControlStore.gridFillEnabled
             const labelsEnabled = options.labelsEnabled ?? (mapControlStore.gridFillEnabled && mapControlStore.gridValueVisible)
-
+            // 相对湿度格点数值保留一位小数；库默认去掉整数尾零，
+            // 这里显式给 precision:1 并同步所有 zoomPreset，配合构建期补丁保留尾零。
+            // 相对湿度、强对流暴雨/大风实况的格点值要保留一位小数（库默认会去掉整数尾零）
+            const oneDecimal = store.currentFactorType === 'humidity' || store.isConvectionGrbProduct
             return {
                 fill: {
                     ...DEFAULT_GRID_FIELD_FILL_OPTIONS,
@@ -445,6 +667,8 @@ onMounted(async () => {
                     color: '#000',
                     fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
                     fontWeight: 500,
+                    // 相对湿度格点数值严格保留一位小数（整数显示 x.0）
+                    ...(oneDecimal ? { precision: 1, rounding: 0 } : {}),
                     // 格点标注是切要素时最贵的一步（每帧重绘上千个文字 + 描边），实测顶出 300~450ms 长任务。
                     // 组件库的 zoomPresets 会覆盖这里的 minSpacingPx（zoom 9~10 默认只有 58px），
                     // 所以必须同时给出覆盖全部缩放级的 zoomPresets，间距才能真的拉大到 110px。
@@ -455,6 +679,7 @@ onMounted(async () => {
                             fontSize: 12,
                             minVisibleLabelCols: 7,
                             minVisibleLabelRows: 5,
+                            ...(oneDecimal ? { precision: 1, rounding: 0 } : {}),
                         },
                     ],
                 },
@@ -637,16 +862,37 @@ onMounted(async () => {
         };
 
         const updateConvectionFeatureRisk = () => {
-            const frame = store.currentConvectionFrame;
+            const renderData = store.mapRenderData.convectionData;
             const source = convectionTownLayer?.getSource();
-            if (!frame || !source) return;
+            if (!renderData || !source) return;
 
-            source.getFeatures().forEach((feature) => {
-                const riskLevel = getConvectionFeatureKeys(feature)
-                    .map((key) => frame[key])
-                    .find((risk) => risk !== undefined) ?? 0;
-                feature.set('riskLevel', riskLevel);
+            const features = source.getFeatures();
+
+            // 先用当前帧给乡镇面上色（地图渲染口径）
+            const currentFrame = store.currentConvectionFrame;
+            if (currentFrame) {
+                features.forEach((feature) => {
+                    const riskLevel = getConvectionFeatureKeys(feature)
+                        .map((key) => currentFrame[key])
+                        .find((risk) => risk !== undefined) ?? 0;
+                    feature.set('riskLevel', riskLevel);
+                });
+            }
+
+            // 再为每一帧算出「地图可见面」里的最高风险，供时间轴色条使用，与填色同源
+            const riskColors: Record<string, 0 | 1 | 2> = {};
+            renderData.timeline.forEach((item) => {
+                const frame = renderData.frames[item.filePath];
+                let maxRisk: 0 | 1 | 2 = 0;
+                features.forEach((feature) => {
+                    const riskLevel = getConvectionFeatureKeys(feature)
+                        .map((key) => frame?.[key])
+                        .find((risk) => risk !== undefined) ?? 0;
+                    if (riskLevel > maxRisk) maxRisk = riskLevel as 0 | 1 | 2;
+                });
+                riskColors[item.filePath] = maxRisk;
             });
+            renderData.riskColors = riskColors;
             source.changed();
         };
 
@@ -705,13 +951,8 @@ onMounted(async () => {
             hideGridLayer();
 
             if (!convectionTownLayer) {
-                const polygonBoundary = convertBoundaryLinesToPolygons(townBoundary);
-                const townFeatures = geoJsonFormat.readFeatures(polygonBoundary, {
-                    dataProjection: 'EPSG:4326',
-                    featureProjection: map.getView().getProjection(),
-                }) as Feature[];
                 convectionTownLayer = new VectorLayer({
-                    source: new VectorSource({ features: townFeatures }),
+                    source: new VectorSource({ features: projectedTownFeatures }),
                     style: getConvectionTownStyle,
                     zIndex: 330,
                     updateWhileAnimating: true,
@@ -1018,6 +1259,12 @@ onMounted(async () => {
             updateGridLayer();
         }, { immediate: true });
 
+        // 湿度标注精度由 currentFactorType 决定，切换要素时单独刷新一次，
+        // 避免只切要素而 gridData / colorConfig 引用不变时格点标注沿用旧精度。
+        watch(() => store.currentFactorType, () => {
+            applyGridControlOptions();
+        });
+
         /** 雷电实况：地闪 + 云闪默认全开，落点跟随时间轴当前时次 */
         const renderLightningForLive = () => {
             if (!store.isConvectionLightningLive) return;
@@ -1152,6 +1399,7 @@ watch(() => layoutStore.isMapFullscreen, () => {
 watch(() => store.isConvectionMode, (isConvection) => {
     if (isConvection) layerToolbarStore.clearActiveLayer()
     else mapControlStore.resetRegion()
+    syncConvectionMapInset()
 })
 
 // 页面被 keep-alive 缓存后重新激活：DOM 重新插入文档，容器尺寸需要重新计算，
@@ -1180,6 +1428,12 @@ onUnmounted(() => {
         window.clearTimeout(stationRefreshTimer)
         stationRefreshTimer = null
     }
+    warningRenderSerial += 1
+    homeWarningSource?.clear(true)
+    homeWarningSource = null
+    homeWarningLayer = null
+    warningCountyCenters.clear()
+    warningImageCache.clear()
     layerToolbarStore.clearActiveLayer();
     layerToolbarStore.setMap(null);
     mapControlStore.removeAllControlLayers();

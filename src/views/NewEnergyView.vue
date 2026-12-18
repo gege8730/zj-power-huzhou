@@ -1144,6 +1144,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  /* 首页左栏从 header 下一行开始，且与 header 之间有 row-gap；新能源地图从 header 下沿开始，这里把面板下移到与首页同高 */
+  transform: translateY(clamp(0.55rem, 1.15vh, 1rem));
   /* 面板高度贴合内容（与首页一致），不随列高拉伸 */
   max-height: 100%;
   /* 空白处不拦事件，鼠标可以直接拖动下面的地图 */

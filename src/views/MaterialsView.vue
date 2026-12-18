@@ -129,7 +129,8 @@ interface TyphoonReportItem {
   fileUrl?: string
 }
 
-const TABS = ['台风报告单', '气象信息快报', '电力中长期预报']
+const TYPHOON_TAB = '台风报告单'
+const TABS = ['气象信息快报', '电力中长期预报', TYPHOON_TAB]
 const PAGE_SIZE = 9
 /** 城镇天气文件模块编码：气象信息快报 / 电力中长期预报 */
 const MODULE_MAP: Record<string, string> = {
@@ -226,7 +227,7 @@ async function loadTab(tab: string) {
   loading.value = true
   errorMessage.value = ''
   try {
-    if (tab === TABS[0]) {
+    if (tab === TYPHOON_TAB) {
       const res = await getTyphoonReportList()
       const list = Array.isArray(res?.DS) ? (res.DS as TyphoonReportItem[]) : []
       tabFiles.value = { ...tabFiles.value, [tab]: mapFiles(list) }
@@ -346,7 +347,7 @@ const previewSrc = computed(() => {
   if (!url) return ''
   const isTyphoon = /typhoon\/report\/file/i.test(url)
   const zoom = isTyphoon ? 79 : 105
-  return `${encodeURI(url)}#toolbar=1&navpanes=1&scrollbar=1&zoom=${zoom}`
+  return `${encodeURI(url)}#toolbar=1&navpanes=0&scrollbar=1&zoom=${zoom}`
 })
 
 watch(previewSrc, () => {

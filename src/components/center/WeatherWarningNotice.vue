@@ -15,7 +15,7 @@
         :title="item.info?.headline || item.display_type_name"
         @click="warningStore.openWarning(item)"
       >
-        <img :src="item.icon_url || item.icon_url2" :alt="item.display_type_name || item.info?.disaName || '预警'" />
+        <img :src="resolveWarningIcon(item)" :alt="item.display_type_name || item.info?.disaName || '预警'" />
       </button>
     </div>
 
@@ -34,7 +34,7 @@
           :title="item.info?.headline || item.display_type_name"
           @click="warningStore.openWarning(item)"
         >
-          <img :src="item.icon_url || item.icon_url2" :alt="item.display_type_name || item.info?.disaName || '预警'" />
+          <img :src="resolveWarningIcon(item)" :alt="item.display_type_name || item.info?.disaName || '预警'" />
         </button>
       </div>
     </div>
@@ -46,6 +46,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLayerToolbarStore, useWarningStore } from '@/store'
+import { resolveWarningIcon } from '@/utils/warningIcon'
 // 预警信号详情弹窗与右侧面板共用同一个组件，避免两处各写一份
 import WeatherWarningDialog from './WeatherWarningDialog.vue'
 

@@ -65,7 +65,7 @@ export const useWarningStore = defineStore('warning', () => {
   /** 预警弹窗 */
   const dialogVisible = ref(false)
 
-  /** 「预警图标」开关：控制地图上方预警信号图标的显示/隐藏 */
+  /** 「预警图标」开关：控制首页地图上的预警信号图标显示/隐藏 */
   const showNoticeIcons = ref(true)
 
   /** 加载状态 */

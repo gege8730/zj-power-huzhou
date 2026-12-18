@@ -6,6 +6,28 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import vue from '@vitejs/plugin-vue'
 import { stripConsole } from './vite-plugin-strip-console'
 
+/**
+ * @zjqx/gridfield 的 formatLabelValue 在 precision 模式下会用正则剥掉整数尾零
+ * （83.0 -> 83）。湿度格点标注要求一位小数，这里仅在构建期去掉该尾零清理，
+ * 让 toFixed(precision) 原样输出；其他要素不传 precision，行为不变。
+ */
+function preserveGridFieldLabelPrecision(): Plugin {
+  return {
+    name: 'preserve-gridfield-label-precision',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replace(/\\/g, '/').includes('@zjqx/gridfield/dist/zjqx-gridfield.js')) return null
+      return {
+        code: code.replace(
+          "['toFixed'](_0x1fd6b4)['replace'](/\\.0+$/,'')['replace'](/(\\.\\d*?)0+$/,'$1')",
+          "['toFixed'](_0x1fd6b4)",
+        ),
+        map: null,
+      }
+    },
+  }
+}
+
 function stripVueUseInvalidPureAnnotations(): Plugin {
   return {
     name: 'strip-vueuse-invalid-pure-annotations',
@@ -57,12 +79,19 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: env.VITE_APP_BASE_URL,
+    // 湿度标注精度补丁依赖 preserveGridFieldLabelPrecision 的 transform 改写库内格式化逻辑。
+    // dev 默认会把 @zjqx/gridfield 预构建进 deps 缓存，从而绕过 transform（只有 build 生效）。
+    // 排除预构建，让 dev 与 build 走同一条 transform，本地选中湿度同样显示 x.0。
+    optimizeDeps: {
+      exclude: ['@zjqx/gridfield'],
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, 'src'),
       },
     },
     plugins: [
+      preserveGridFieldLabelPrecision(),
       stripVueUseInvalidPureAnnotations(),
       stripConsole(),
       vue(),
@@ -169,6 +198,14 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           secure: false,
           rewrite: (path: string) => path.replace(/^\/hz-file/, ''),
+        },
+        // 气象预警、天气图标托管在 smart.zj121.com；浏览器直连时会触发 CORS，
+        // 开发环境统一走同源代理，避免地图和弹窗中图标加载失败。
+        '/smart-static': {
+          target: 'https://smart.zj121.com',
+          changeOrigin: true,
+          secure: false,
+          rewrite: (path: string) => path.replace(/^\/smart-static/, ''),
         },
       },
     },

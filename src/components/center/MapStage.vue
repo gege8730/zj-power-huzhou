@@ -1,10 +1,10 @@
 <template>
-  <main class="map-stage fade-in" v-loading="store.mapRenderData.loading">
+  <main class="map-stage fade-in" :class="{ 'is-convection': store.isConvectionMode }" v-loading="store.mapRenderData.loading">
     <h2 class="map-title">{{ title }}</h2>
     <div class="weather-icons">
     </div>
 
-    <!-- 预警信号图标只在首页展示，强对流等场景不显示 -->
+    <!-- 预警信号只在首页显示：强对流专题不渲染顶部预警图标轮播 -->
     <WeatherWarningNotice v-if="!store.isConvectionMode" />
     <!--
       控制组与「功能选择」进同一条纵向流：面板增删、折叠时后者自动让位，不再用固定 top 百分比互相压盖。
@@ -15,7 +15,8 @@
       <MapControlGroup :groups="layerGroups" />
       <LayerToolbar v-if="!store.isConvectionMode" :items="toolbar" :active="activeToolbar" :query-placeholder="queryPlaceholder" />
     </div>
-    <MapCore class="map-canvas" />
+    <MapCore class="map-canvas" :warnings="warnings" />
+    <FactorAnalysisDialog />
     <TemperatureLegend />
     <!-- 刷新时保留旧网格：整列 v-loading 不触发，这里给一个不遮挡地图的轻提示 -->
     <div v-if="showUpdating" class="map-updating-indicator">更新中…</div>
@@ -76,9 +77,11 @@ import LayerToolbar from './LayerToolbar.vue'
 import MapControlGroup from './MapControlGroup.vue'
 import TemperatureLegend from './TemperatureLegend.vue'
 import MapCore from './MapCore.vue'
+import FactorAnalysisDialog from './FactorAnalysisDialog.vue'
 import TimeAxis from './TimeAxis.vue'
 import WeatherWarningNotice from './WeatherWarningNotice.vue'
 import { useLayerToolbarStore, useMapStore } from '@/store'
+import type { WarningItem } from '@/store/warningStore'
 
 const store = useMapStore()
 const layerToolbarStore = useLayerToolbarStore()
@@ -119,6 +122,7 @@ const props = defineProps<{
   activeToolbar: string
   layerGroups: LayerGroup[]
   timeline: Array<{ dateTime: string; filePath: string }>
+  warnings: WarningItem[]
 }>()
 </script>
 
@@ -132,7 +136,7 @@ const props = defineProps<{
   height: 100%;
   z-index: 1;
   /* 地图画布顶部压到标题背景下方的距离只跟纵向布局有关，不能跟左右栏收缩的横向 gap 绑定 */
-  --map-canvas-offset-y: calc(var(--layout-gap) - 1.15vh);
+  --map-canvas-offset-y: calc(clamp(0.8rem, 1.4vw, 1.7rem) - 1.15vh);
   transition: width var(--layout-transition), transform var(--layout-transition);
 }
 
@@ -226,7 +230,7 @@ const props = defineProps<{
   margin: 0;
   text-align: center;
   color: #fff;
-  font-size: clamp(1.35rem, 1.15vw, 1.95rem);
+  font-size: var(--font-page-title);
   line-height: 1.35;
   font-weight: 750;
   letter-spacing: 0.05em;
@@ -266,10 +270,14 @@ const props = defineProps<{
   position: absolute;
   width: calc(100vw);
   height: calc(100% + var(--edge-bottom) + var(--map-canvas-offset-y));
-  left: calc((var(--layout-side-current, var(--side-w)) + var(--layout-gap-current, var(--layout-gap)) + var(--edge-x))*-1);
+  left: 0;
   top: calc(-1 * var(--map-canvas-offset-y));
   z-index: 1;
   transition: left var(--layout-transition), top var(--layout-transition), width var(--layout-transition), height var(--layout-transition);
+}
+
+.map-stage.is-convection .map-canvas {
+  left: calc(0px - var(--layout-side-current) - var(--layout-gap-current) - var(--edge-x));
 }
 
 .map-vignette {
@@ -327,7 +335,7 @@ const props = defineProps<{
   border: 1px solid rgba(31, 173, 255, 0.664);
   border-radius: 0.25rem;
   color: #dff8ff;
-  font-size: clamp(0.68rem, 0.7vw, 0.85rem);
+  font-size: var(--font-small);
   font-weight: 500;
   background-image: url('../../assets/bottom-button.png');
   background-size: 100% 100%;
@@ -374,7 +382,7 @@ const props = defineProps<{
   border-radius: 0.9rem;
   background: rgba(0, 30, 60, 0.68);
   color: #dff8ff;
-  font-size: clamp(0.66rem, 0.7vw, 0.82rem);
+  font-size: var(--font-small);
   letter-spacing: 0.05em;
   pointer-events: none;
 }
@@ -390,13 +398,13 @@ const props = defineProps<{
   align-items: center;
   gap: 0.3rem;
   color: rgba(223, 248, 255, 0.82);
-  font-size: clamp(0.8rem, 0.9vw, 1rem);
+  font-size: var(--font-body);
   text-shadow: 0 0 0.3rem rgba(0, 12, 32, 0.9);
   pointer-events: none;
 }
 
 .map-empty-state small {
-  font-size: clamp(0.66rem, 0.7vw, 0.8rem);
+  font-size: var(--font-small);
   color: rgba(223, 248, 255, 0.58);
 }
 

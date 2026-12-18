@@ -80,7 +80,7 @@ const timelinelist = computed(() => props.timeline.map(item => {
   if (store.isConvectionRiskView) {
     time = store.productMode === 'forecast' ? `${date.hour()}时` : date.format('HH:mm')
     day = date.format('M月D日HH:mm')
-    return { time, day, riskClass: getConvectionRiskClass(item.filePath) }
+    return { time, day, filePath: item.filePath, riskClass: getConvectionRiskClass(item.filePath) }
   }
 
   // 雷电实况：固定最近 24 小时逐整点刻度，没有落点的帧也会显示在轴上
@@ -114,11 +114,16 @@ const timelinelist = computed(() => props.timeline.map(item => {
     time = `${date.format('HH:mm')}`
     day = `${date.format('M月D日HH:mm')}`
   }
-  return { time, day, riskClass: getConvectionRiskClass(item.filePath) }
+  return { time, day, filePath: item.filePath, riskClass: getConvectionRiskClass(item.filePath) }
 }))
 
 const getConvectionRiskClass = (filePath: string) => {
   if (!store.isConvectionRiskView) return ''
+  // 优先用 MapCore 按地图实际可见面算出的等级，保证时间轴颜色与地图填色同源
+  const renderedRisk = store.mapRenderData.convectionData?.riskColors?.[filePath]
+  if (renderedRisk !== undefined) {
+    return renderedRisk >= 2 ? 'risk-high' : renderedRisk >= 1 ? 'risk-middle' : 'risk-low'
+  }
   const frame = store.mapRenderData.convectionData?.frames?.[filePath]
   const maxRisk = frame ? Math.max(...Object.values(frame).map((risk) => Number(risk) || 0)) : 0
   if (maxRisk >= 2) return 'risk-high'
@@ -126,6 +131,7 @@ const getConvectionRiskClass = (filePath: string) => {
   // 无告警时效按低风险展示，避免时间轴上出现没有风险标识的空档
   return 'risk-low'
 }
+
 const canGoLeft = computed(() => store.timeline.currentIndex > 0)
 const canGoRight = computed(() => store.timeline.currentIndex < timelinelist.value.length - 1)
 const scrollbarRef = ref()
@@ -433,7 +439,7 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
   border: 0;
   background: transparent;
   text-align: center;
-  font-size: clamp(0.58rem, 1.1vw, 0.82rem);
+  font-size: var(--font-small);
   color: #e5f8ff;
   font-weight: 500;
   cursor: pointer;
@@ -455,7 +461,7 @@ watch(() => layoutStore.isMapFullscreen, scheduleDefaultScroll)
   top: 0.74rem;
   bottom: -0.22rem;
   z-index: 0;
-  border-bottom: 2px solid var(--risk-color);
+  border-bottom: 2px solid var(--convection-risk-color, var(--risk-color));
   background: linear-gradient(180deg, rgba(31, 50, 104, 0.22), var(--risk-bg));
   box-shadow: inset 0 -0.18rem 0.48rem var(--risk-bg);
 }

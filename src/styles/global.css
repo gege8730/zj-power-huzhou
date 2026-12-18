@@ -22,10 +22,16 @@
   --header-h: clamp(4.3rem, 7vh, 5rem);
   --edge-x: clamp(0.9rem, 0.8vw, 2rem);
   --edge-bottom: clamp(0.9rem, 2.2vh, 1.7rem);
-  --layout-gap: clamp(0.8rem, 1.4vw, 1.7rem);
+  --layout-gap: 0px;
   --side-w: clamp(22rem, 22.8vw, 30rem);
   --panel-gap: 0;
   --layout-transition: 0.42s cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* 首页统一字号阶梯：页面标题 / 面板标题 / 正文 / 次级标签 / 辅助小字 */
+  --font-page-title: clamp(1.35rem, 1.15vw, 1.95rem);
+  --font-panel-title: clamp(1rem, 0.95vw, 1.15rem);
+  --font-body: clamp(0.78rem, 0.84vw, 1rem);
+  --font-label: clamp(0.7rem, 0.74vw, 0.9rem);
+  --font-small: clamp(0.62rem, 0.68vw, 0.82rem);
 }
 
 * {
@@ -89,6 +95,10 @@ input {
   inset: 0;
   background: linear-gradient(90deg, rgba(1, 9, 22, 0.46) 0 23%, transparent 31% 69%, rgba(1, 9, 22, 0.48) 77% 100%);
   pointer-events: none;
+}
+
+.dashboard.convection-dashboard::after {
+  display: none;
 }
 
 .app-layer {
@@ -180,7 +190,7 @@ input {
   gap: 0.7rem;
   padding-left: 2.35rem;
   color: #fff;
-  font-size: clamp(1.15rem, 1vw, 1.05rem);
+  font-size: var(--font-panel-title);
   font-style: italic;
   font-weight: 800;
   letter-spacing: 0.12em;
@@ -268,7 +278,7 @@ input {
   gap: 0.7rem;
   padding: 0 0.75rem;
   margin-bottom: clamp(0.45rem, 0.9vh, 0.65rem);
-  font-size: clamp(0.9rem, 0.9vw, 1.1rem);
+  font-size: var(--font-body);
   color: #c3e8f8;
   background: rgba(19, 79, 146, 0.62);
 }
@@ -324,7 +334,7 @@ input {
 @media (max-aspect-ratio: 16 / 10) {
   :root {
     --side-w: clamp(20rem, 21vw, 27rem);
-    --layout-gap: clamp(0.6rem, 1vw, 1.2rem);
+    --layout-gap: 0px;
     font-size: clamp(11px, 0.72vw, 16px);
   }
 }

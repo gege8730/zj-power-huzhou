@@ -64,7 +64,7 @@
                 format="YYYY-MM-DD"
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
-                style="width: 160px;" 
+                style="width: 150px;" 
                 class="date-control"
                 :disabled-date="disabledPastDate"
               />
@@ -83,7 +83,7 @@
               <el-date-picker
                 v-model="liveForm.endDate"
                 type="date"
-                style="width: 160px;" 
+                style="width: 150px;" 
                 format="YYYY-MM-DD"
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
@@ -152,7 +152,7 @@
                 v-model="forecastForm.startDate"
                 type="date"
                 format="YYYY-MM-DD"
-                style="width: 160px;" 
+                style="width: 150px;" 
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
                 class="date-control"

@@ -75,7 +75,7 @@ const formatValue = (value: number) => Number.isInteger(value) ? String(value) :
   width: clamp(1.45rem, 1.5vw, 1.85rem);
   color: #fff;
   font-weight: 800;
-  font-size: clamp(0.72rem, 0.78vw, 0.9rem);
+  font-size: var(--font-label);
   line-height: 1.05;
   text-align: center;
   text-shadow: 0 0 0.32rem rgba(0, 12, 32, 0.86);
@@ -136,7 +136,7 @@ const formatValue = (value: number) => Number.isInteger(value) ? String(value) :
   position: absolute;
   top: clamp(0.15rem, 0.25vh, 0.32rem);
   right: clamp(0.38rem, 0.45vw, 0.55rem);
-  font-size: clamp(0.62rem, 0.62vw, 0.75rem);
+  font-size: var(--font-small);
   color: #dff7ff;
   font-weight: 800;
   text-shadow: 0 0 0.35rem rgba(52, 187, 255, 0.55);
@@ -157,7 +157,7 @@ const formatValue = (value: number) => Number.isInteger(value) ? String(value) :
   flex-direction: column;
   justify-content: space-between;
   text-align: right;
-  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-size: var(--font-small);
   line-height: 1;
   font-weight: 600;
   color: #f4fbff;

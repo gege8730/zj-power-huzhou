@@ -1692,8 +1692,8 @@ function formatStationValue(station: AutoStationItem) {
   return String(raw);
 }
 
-/** 气温 / 降雨 / 风的站点数值统一保留一位小数 */
-const ONE_DECIMAL_FACTOR_TYPES = new Set(["temperature", "precipitation", "wind"]);
+/** 气温 / 降雨 / 风 / 相对湿度的站点数值统一保留一位小数 */
+const ONE_DECIMAL_FACTOR_TYPES = new Set(["temperature", "precipitation", "wind", "humidity"]);
 
 function normalizeStationListForCurrentFactor(
   list: AutoStationItem[],

@@ -214,7 +214,7 @@ const handleToolMouseLeave = (name: string) => {
 
 .layer-fn-title {
   color: #f7fbff;
-  font-size: clamp(0.72rem, 0.73vw, 0.9rem);
+  font-size: var(--font-label);
   font-weight: 800;
   letter-spacing: 0;
   white-space: nowrap;
@@ -262,7 +262,7 @@ const handleToolMouseLeave = (name: string) => {
   border: 1px solid rgba(29, 141, 233, 0.5);
   border-radius: 0.12rem;
   color: #cfeaff;
-  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-size: var(--font-small);
   font-weight: 400;
   font-family: inherit;
   line-height: 1;
@@ -327,7 +327,7 @@ const handleToolMouseLeave = (name: string) => {
   border-radius: 0.16rem;
   color: #d8f2ff;
   background: rgba(0, 40, 86, 0.62);
-  font-size: clamp(0.68rem, 0.68vw, 0.82rem);
+  font-size: var(--font-small);
   text-align: left;
   cursor: pointer;
 }
@@ -386,7 +386,7 @@ const handleToolMouseLeave = (name: string) => {
     inset 0 0 0.75rem rgba(49, 200, 255, 0.22),
     0 0 1rem rgba(12, 120, 212, 0.26);
   color: #dff8ff;
-  font-size: clamp(0.78rem, 0.78vw, 0.92rem);
+  font-size: var(--font-label);
   font-weight: 500;
   text-shadow: 0 0 0.45rem rgba(49, 200, 255, 0.72);
   white-space: nowrap;
@@ -467,7 +467,7 @@ const handleToolMouseLeave = (name: string) => {
 .electric-line-legend-title {
   margin-bottom: clamp(0.35rem, 0.55vh, 0.5rem);
   color: #fff;
-  font-size: clamp(0.72rem, 0.74vw, 0.88rem);
+  font-size: var(--font-label);
   font-weight: 800;
   letter-spacing: 0.05em;
   text-shadow: none;
@@ -478,7 +478,7 @@ const handleToolMouseLeave = (name: string) => {
   align-items: center;
   gap: 0.45rem;
   height: clamp(1.35rem, 2vh, 1.6rem);
-  font-size: clamp(0.68rem, 0.7vw, 0.86rem);
+  font-size: var(--font-small);
   white-space: nowrap;
 }
 

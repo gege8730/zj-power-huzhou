@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, markRaw } from 'vue'
 import dayjs from 'dayjs'
 import type { Dayjs } from 'dayjs'
+import { ElMessage } from 'element-plus'
 import { getDataFile, seBiaoByCategory } from '@/api/weather'
 import {
   RADAR_FORECAST_PROD_CODE,
@@ -29,7 +30,10 @@ import type {
 } from '@/api/convection'
 import { parseScmocPngData, SCMOC_PNG_MISSING_VALUE } from '@/utils/scmocPng'
 import type { ScmocPngMeta } from '@/utils/scmocPng'
-import { downsampleGridForRender } from '@/utils/gridDownsample'
+import { cropGridToExtent, downsampleGridForRender, GRID_RENDER_MAX_POINTS } from '@/utils/gridDownsample'
+import { downloadScmocCloudFile, getScmocCloudFileList } from '@/api/newEnergy'
+import type { NafpGridFile } from '@/api/newEnergy'
+import { CLOUD_STOPS } from '@/components/newenergy/newEnergyShared'
 
 /** 要素类型 */
 export type FactorType = 'temperature' | 'precipitation' | 'wind' | 'visibility' | 'humidity' | 'cloud' | 'radiation' | 'convection'
@@ -67,6 +71,11 @@ export interface LegendColorStop {
   value: number
   color: string
 }
+
+/** 首页云量预报使用的 SCMOC 总云产品（逐小时，单位：成） */
+const HOME_CLOUD_PROD_CODE = 'SCMOC-ECT01'
+/** 解析后网格数值缩放：SCMOC 总云接口给百分数，除以 10 换成「成」 */
+const HOME_CLOUD_VALUE_SCALE = 0.1
 
 /** 色标接口返回的单项配置 */
 export interface SebiaoConfigItem {
@@ -130,6 +139,8 @@ export interface ConvectionRenderData {
   observeTime: string
   timeline: Array<{ dateTime: string; filePath: string }>
   frames: Record<string, Record<string, ConvectionRiskLevel>>
+  /** 每个时次地图实际可见面的最高风险等级，供时间轴色条与地图填色保持一致 */
+  riskColors?: Record<string, ConvectionRiskLevel>
 }
 
 /** 强对流告警（预报）三接口的聚合结果 */
@@ -405,6 +416,16 @@ export const useMapStore = defineStore('map', () => {
     () => scene.value === 'convection' && Boolean(currentScmocProdCode.value),
   )
 
+  /**
+   * 首页「云量 · 逐小时」：旧 OSS_CLOUD 通用接口为空，改走新能源页签名产品
+   * SCMOC-ECT01（总云量）真实数据，解析 PNG 后按「成」渲染。
+   */
+  const isHomeCloudProduct = computed(
+    () => scene.value !== 'convection'
+      && productMode.value === 'forecast'
+      && currentFactor.value.type === 'cloud',
+  )
+
   /** 强对流专题使用 GRB_BJT_PLUS 实况灰度图产品的要素（暴雨/大风 实况） */
   const isConvectionGrbProduct = computed(
     () => scene.value === 'convection' && Boolean(currentGrbProdCode.value),
@@ -635,6 +656,9 @@ export const useMapStore = defineStore('map', () => {
       return `${time.format('YYYY年MM月DD日HH时')} ${gridTitle}`
     }
 
+    if (isHomeCloudProduct.value) {
+      return `${time.format('YYYY年MM月DD日HH时')} 总云量预报分布图`
+    }
     if (isForecastMode.value) {
       return getForecastMapTitle(time)
     }
@@ -668,6 +692,10 @@ export const useMapStore = defineStore('map', () => {
    * 要素归一化的 markRaw 网格，命中时无需重新 parse PNG / 下载 / 四舍五入。
    */
   const parsedGridCache = ref<Record<string, any>>({})
+  /** 首页云量 SCMOC 产品：当前产品下的时效帧（filePath → 文件信息） */
+  const homeCloudFiles = ref<Record<string, NafpGridFile>>({})
+  /** 首页云量 PNG blob 缓存，命中后切时次不再重复下载 */
+  const homeCloudImageCache = ref<Record<string, Blob>>({})
   /** canRefresh 的旧网格保留提示：本帧仍在用上一帧网格，数据正在后台到达 */
   const isGridStale = ref(false)
   /** 本轮要素/时次是否已经完成过一次取数；未完成前不显示「暂无数据」，避免冷启动闪一下空状态 */
@@ -816,9 +844,25 @@ export const useMapStore = defineStore('map', () => {
     colorConfigRequestSerial++
     productMode.value = mode
     // 强对流专题的实况/预报只切换风险帧，要素与选项保持不变
+    // 常规场景切换实况/预报时保留当前要素：先按 type 找回同一要素，
+    // 再按选项名找回同一档；该模式没有同名档位时回退到第一个已接数据的档位。
+    // 避免点「预报/实况」后被强制重置成气温整点。
     if (!isConvectionMode.value) {
-      currentFactorType.value = factors.value[0]?.type || 'temperature'
-      currentSelection.value = '0-0'
+      const nextFactorIndex = factors.value.findIndex(item => item.type === oldFactor?.type)
+      const oldFactorIndex = Number(currentSelection.value.split('-')[0])
+      // 实况/预报是两份不同清单（实况有辐射、预报有云量），同 type 找不到时保持行位置，
+      // 不回退到气温整点：第 6 行辐射 ↔ 云量仍对应同一行。
+      const targetIndex = nextFactorIndex >= 0
+        ? nextFactorIndex
+        : Math.min(oldFactorIndex, factors.value.length - 1)
+      const targetFactor = factors.value[targetIndex]
+      let nextOptionIndex = targetFactor ? targetFactor.options.indexOf(oldOption) : -1
+      if (nextOptionIndex < 0 && targetFactor) {
+        nextOptionIndex = targetFactor.options.findIndex((_name, index) => targetFactor.ele[index] !== '')
+      }
+      if (nextOptionIndex < 0) nextOptionIndex = 0
+      currentFactorType.value = targetFactor?.type || factors.value[0]?.type || 'temperature'
+      currentSelection.value = `${targetIndex}-${nextOptionIndex}`
     }
     setTimelineLabels([])
     mapRenderData.value.gridData = null
@@ -829,6 +873,12 @@ export const useMapStore = defineStore('map', () => {
     // 只失效旧模式+旧要素/选项对应的帧键，其余模式/要素的缓存继续复用
     const stalePrefixes = [oldFactor ? `${oldMode}_${oldFactor.type}_${oldOption}_` : ''].filter(Boolean)
     clearCache(stalePrefixes)
+    // factors 在 productMode 变更时已切换到新清单，currentFactor 指向的可能是旧索引越界后的兜底项
+    const activeFactor = factors.value[Number(currentSelection.value.split('-')[0])]
+    const activeOption = activeFactor?.options[Number(currentSelection.value.split('-')[1])]
+    if (activeFactor && activeOption && activeFactor.ele[activeFactor.options.indexOf(activeOption)] === '') {
+      ElMessage.warning(`${activeFactor.name}·${activeOption} 暂无数据，已切到可用档位`)
+    }
     // 强对流场景在实况/预报之间切换时，用同一份短临告警数据重建时间轴
     if (isConvectionMode.value) rebuildConvectionData()
   }
@@ -867,13 +917,23 @@ export const useMapStore = defineStore('map', () => {
   /**
    * 构建交给 gridfield 渲染的网格对象。
    *
-   * - 大网格（GRB_BJT_PLUS 实况 751×901 ≈ 67.7 万格点）先降采样，
-   *   否则单帧渲染会产生数秒长任务，点击后明显卡顿；
+   * - 大网格（GRB_BJT_PLUS 实况 751×901 ≈ 67.7 万格点）先按湖州范围裁剪，
+   *   避免整张华东网格进入渲染层；不再步长抽样，保住原始 0.01° 分辨率，
+   *   连续降水/风场才不会被搓成阶梯状色块；
    * - 结果用 markRaw 脱离 Vue 深层响应式代理，避免深层遍历再花数百毫秒；
    * - gridfield 只接受普通数组形式的 v，Float32Array 会被判为缺少主数据。
    */
+  /**
+   * GRB_BJT_PLUS 实况整张图覆盖华东（751×901 ≈ 67.7 万格点），页面只展示湖州。
+   * 先按湖州范围裁掉无关格点，保住 0.01° 原始分辨率；直接对整张图做 max 步长抽样
+   * 会把连续降水/风场搓成 0.05° 阶梯块，色斑边界变成直线多边形（参考图是平滑等值面）。
+   */
+  // 湖州约 119.2°~120.5°E / 30.4°~31.3°N，四周各留余量覆盖下钻与拖动；
+  // 该范围 0.01° 网格约 200×150 = 3 万格点，仍低于 4 万渲染阈值。
+  const HUZHOU_GRID_EXTENT = { west: 119.0, east: 121.0, south: 30.0, north: 31.5 }
+
   function buildRenderGrid(fileName: string, meta: ScmocPngMeta, values: Float32Array) {
-    const sampled = downsampleGridForRender({
+    const source = {
       nx: meta.width,
       ny: meta.height,
       startLon: meta.sLon,
@@ -881,7 +941,17 @@ export const useMapStore = defineStore('map', () => {
       lonStep: meta.lonStep,
       latStep: meta.latStep,
       v: values,
-    }, SCMOC_PNG_MISSING_VALUE)
+    }
+    // 仅大网格裁剪；cropGridToExtent 支持 latStep 正负（即南→北/北→南两种行序）。
+    // 裁剪后已低于渲染上限，不再做会丢失 0.01° 分辨率的步长抽样。
+    const cropped = source.nx * source.ny > GRID_RENDER_MAX_POINTS
+      ? cropGridToExtent(source, HUZHOU_GRID_EXTENT)
+      : null
+    const sampled = downsampleGridForRender(
+      cropped ?? source,
+      SCMOC_PNG_MISSING_VALUE,
+      GRID_RENDER_MAX_POINTS,
+    )
 
     return markRaw({
       element: '',
@@ -935,6 +1005,57 @@ export const useMapStore = defineStore('map', () => {
   const markStaleGrid = (keepOld: boolean, forceLoading = false) => {
     isGridStale.value = keepOld
     mapRenderData.value.loading = forceLoading || !keepOld
+  }
+
+  /** 首页云量：SCMOC 总云 PNG 解析为格点，按「成」渲染并套用灰阶色标 */
+  async function refreshHomeCloud(ctx: RefreshContext, file: NafpGridFile | undefined, currentTimeFile: string) {
+    if (!file) {
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = '当前云量预报时次不存在'
+      return
+    }
+
+    markStaleGrid(!!mapRenderData.value.gridData)
+    mapRenderData.value.error = null
+    mapRenderData.value.convectionData = null
+    mapRenderData.value.colorConfig = {
+      fieldName: 'CLOUD',
+      unit: '成',
+      stops: CLOUD_STOPS.map((stop) => ({ ...stop })),
+    }
+
+    try {
+      const imageCacheKey = `${HOME_CLOUD_PROD_CODE}_${file.ptime}_${file.filePath}`
+      const cachedGrid = parsedGridCache.value[imageCacheKey]
+      const blob = cachedGrid ? null : (homeCloudImageCache.value[imageCacheKey]
+        || await downloadScmocCloudFile({ ptime: file.ptime, filePath: file.filePath }))
+      if (!isCurrentRefresh(ctx)) return
+      homeCloudImageCache.value[imageCacheKey] = blob || homeCloudImageCache.value[imageCacheKey]
+      mapRenderData.value.gridData = cachedGrid || await getCachedGrid(imageCacheKey, async () => {
+        if (!blob) return null
+        const parsed = await parseScmocPngData(blob)
+        if (!parsed) return null
+        const values = new Float32Array(parsed.values.length)
+        for (let i = 0; i < parsed.values.length; i += 1) {
+          const raw = parsed.values[i]
+          values[i] = raw === SCMOC_PNG_MISSING_VALUE || !Number.isFinite(raw)
+            ? raw
+            : raw * HOME_CLOUD_VALUE_SCALE
+        }
+        return buildRenderGrid(file.filePath, parsed.meta, values)
+      })
+      mapRenderData.value.lastUpdateTime = new Date().toISOString()
+    } catch (imageError: any) {
+      if (!isCurrentRefresh(ctx, false)) return
+      mapRenderData.value.gridData = null
+      mapRenderData.value.error = imageError?.message || '云量预报数据解析失败'
+      console.error('Failed to load home cloud png:', imageError)
+    } finally {
+      if (isCurrentRefresh(ctx, false)) {
+        mapRenderData.value.loading = false
+        isGridStale.value = false
+      }
+    }
   }
 
   /** SCMOC 强对流产品图（暴雨/大风要素预报，可能需分级色标） */
@@ -1223,6 +1344,10 @@ export const useMapStore = defineStore('map', () => {
     isGridStale.value = false
     hasLoadedOnce.value = true
 
+    if (isHomeCloudProduct.value) {
+      await refreshHomeCloud(ctx, homeCloudFiles.value[currentTimeFile], currentTimeFile)
+      return
+    }
     if (isConvectionImageProduct.value) {
       await refreshScmocProduct(ctx, convectionProductFiles.value[currentTimeFile], currentTimeFile)
       return
@@ -1959,6 +2084,56 @@ export const useMapStore = defineStore('map', () => {
   }
 
   /**
+   * 首页「云量 · 逐小时」时间轴：走新能源页已验证有真实数据的签名接口
+   * SCMOC-ECT01；按最新起报时间 + 时效（小时）生成逐小时刻度。
+   */
+  async function loadHomeCloudTimeline() {
+    const requestSelection = currentSelection.value
+    mapRenderData.value.loading = true
+    mapRenderData.value.error = null
+    try {
+      const response = await getScmocCloudFileList({ prodCode: HOME_CLOUD_PROD_CODE })
+      if (requestSelection !== currentSelection.value) return
+      const allFiles = (Array.isArray(response.DS) ? response.DS : [])
+        .filter((item) => /^\d{14}$/.test(item.ptime || ''))
+        .filter((item) => Number.isFinite(Number(item.validTime)))
+        .sort((a, b) => a.ptime.localeCompare(b.ptime) || Number(a.validTime) - Number(b.validTime))
+      if (!allFiles.length) {
+        setTimelineLabels([])
+        homeCloudFiles.value = {}
+        mapRenderData.value.error = '暂无云量预报数据'
+        return
+      }
+      const latestPtime = allFiles[allFiles.length - 1].ptime
+      const latestFiles = allFiles.filter((item) => item.ptime === latestPtime)
+      const now = baseTime.value
+      const futureFiles = latestFiles.filter((item) => {
+        const validAt = dayjs(formatScmocValidTime(item.ptime, Number(item.validTime)))
+        return !validAt.isBefore(now.startOf('hour'))
+      })
+      const timelineFiles = futureFiles.length ? futureFiles : latestFiles.slice(-24)
+      const timelineLabels = timelineFiles.map((item) => ({
+        dateTime: formatScmocValidTime(item.ptime, Number(item.validTime)),
+        filePath: item.filePath,
+      }))
+      homeCloudFiles.value = timelineFiles.reduce<Record<string, NafpGridFile>>((acc, item) => {
+        acc[item.filePath] = item
+        return acc
+      }, {})
+      setTimelineLabels(timelineLabels)
+      await refreshMapData()
+    } catch (error: any) {
+      setTimelineLabels([])
+      homeCloudFiles.value = {}
+      const message = error?.message || '云量预报数据加载失败'
+      mapRenderData.value.error = message
+      ElMessage.error(message)
+    } finally {
+      mapRenderData.value.loading = false
+    }
+  }
+
+  /**
    * 获取 GRB_BJT_PLUS 实况产品（暴雨 RAIN / 大风 WIND）的逐时时间轴。
    * 服务端实况数据存在滞后（实测可滞后 1 天以上），因此按 7 天窗口回捞，
    * 再截取最新的若干时次；实况取最新时次作为当前帧，时间轴从旧到新排列。
@@ -2178,6 +2353,7 @@ export const useMapStore = defineStore('map', () => {
     isConvectionLightningLive,
     isConvectionRadarLive,
     isConvectionRadarForecast,
+    isHomeCloudProduct,
     isConvectionImageProduct,
     isConvectionCategoricalProduct,
     isConvectionGradedProduct,
@@ -2219,6 +2395,7 @@ export const useMapStore = defineStore('map', () => {
     loadConvectionRadarForecastTimeline,
     prefetchTimelineFrame,
     loadConvectionProductTimeline,
+    loadHomeCloudTimeline,
     loadGrbProductTimeline,
     loadCurrentColorConfig,
     clearCache,
