@@ -1173,6 +1173,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
 
   function removeLightningLayer() {
     lightningRenderToken++;
+    lightningLoading.value = false;
     unbindLightningTooltip();
     removeOpenLayersLayer(lightningLayer);
     lightningLayer = null;
@@ -1201,7 +1202,10 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
 
     lightningLoading.value = true;
     const list = await fetchLightningRecords(timeAxisPtime);
-    if (token !== lightningRenderToken) return;
+    if (token !== lightningRenderToken) {
+      lightningLoading.value = false;
+      return;
+    }
     lightningLoading.value = false;
 
     // 取数失败交给接口层提示，这里只保证不残留上一帧的落点
@@ -1242,6 +1246,7 @@ export const useMapControlGroupStore = defineStore("mapControlGroup", () => {
   /** 清空雷电图层、悬浮框与「+ / −」高亮 */
   function clearLightningLayer() {
     removeLightningLayer();
+    lightningLoading.value = false;
     lightningRenderKey = "";
     setLightningPolarity("ground", "");
     setLightningPolarity("cloud", "");
@@ -1869,4 +1874,3 @@ function ringContainsPoint(ring: any, lng: number, lat: number) {
   }
   return inside;
 }
-

@@ -76,8 +76,7 @@ function syncRightGap() {
   }
   const stageRight = stage.getBoundingClientRect().right
   const sidebarLeft = sidebar.getBoundingClientRect().left
-  const overlap = Math.ceil(stageRight - sidebarLeft)
-  rightGap.value = overlap > 0 ? overlap + GAP_TO_PANEL : 0
+  rightGap.value = Math.max(0, Math.ceil(stageRight - sidebarLeft + GAP_TO_PANEL))
 }
 
 const layerTimeRowCount = computed(() => {
@@ -186,7 +185,7 @@ onBeforeUnmount(() => {
   right: 0;
   top: clamp(2.7rem, 4.7vh, 5.1rem);
   width: clamp(5.6rem, 6.6vw, 8rem);
-  height: clamp(3rem, 3.2vh, 2.75rem);
+  height: clamp(2.75rem, 3.2vh, 3rem);
   z-index: 8;
   transition: top 0.18s ease;
 }

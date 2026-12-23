@@ -140,6 +140,7 @@
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import { storeToRefs } from "pinia";
 import type { Column } from "element-plus";
+import dayjs from "dayjs";
 import { getSJPGMoShiFile, getForecastData } from "@/api/queryPivot";
 import { useQueryPivotStore } from "@/store";
 import type { PrimaryTabKey } from "@/store";
@@ -273,8 +274,13 @@ function formatTime(t: string): string {
 // 按产品类型拉取评估文件内容并返回原始行数据
 async function fetchAssessData(prodCode: string): Promise<Record<string, string>[]> {
   const station = queryPivotStore.stationCode;
+  const dataDate =
+    activePrimary.value === "today"
+      ? dayjs().format("YYYYMMDD")
+      : dayjs().subtract(1, "day").format("YYYYMMDD");
+  const cacheScope = `${activePrimary.value}:${dataDate}`;
   // 命中缓存时直接跳到第二阶段，避免重复 tab 打开时的串行请求瀑布
-  let filePath = queryPivotStore.getCachedFilePath(prodCode, station) ?? "";
+  let filePath = queryPivotStore.getCachedFilePath(prodCode, station, cacheScope) ?? "";
   if (!filePath) {
     const res = await getForecastData({ prodCode });
     const list = Array.isArray(res.DS) ? res.DS : [];
@@ -292,7 +298,7 @@ async function fetchAssessData(prodCode: string): Promise<Record<string, string>
         "@",
       ) || "";
     if (!filePath) return [];
-    queryPivotStore.setCachedFilePath(prodCode, station, filePath);
+    queryPivotStore.setCachedFilePath(prodCode, station, filePath, cacheScope);
   }
 
   const data = await getSJPGMoShiFile({ filePath });
@@ -461,6 +467,9 @@ const toFixedFields = new Set<string>([
   "wind_speed_Ruler",
   "apparent_temp_Ruler",
   "relative_humidity_Ruler",
+  "temperature_Ruler",
+  "precipitation_Ruler",
+  "cloud_Ruler",
   "temperature_EC_Meteo",
   "relative_humidity_EC_Meteo",
   "wind_speed_EC_Meteo",
@@ -470,6 +479,8 @@ const toFixedFields = new Set<string>([
   "temperature_SCMOC",
   "relative_humidity_SCMOC",
   "apparent_temp_SCMOC",
+  "wind_speed_SCMOC",
+  "precipitation_SCMOC",
   "radiation_EC_Rad",
   "radiation_WSP_Rad",
   "radiation_WSP_AI_Rad",
@@ -500,8 +511,8 @@ const toFixedFields = new Set<string>([
 // el-table-v2 cellRenderer 用：按字段名格式化单元格值
 function formatValue(prop: string, value: unknown): string {
   if (value === "" || value == null) return "-";
-  // time 列：原始 10 位数字格式化为 "YYYY-MM-DD HH:00"
-  if (prop === "time") return formatTime(String(value));
+  // time / date 列：原始 10 位数字格式化为 "YYYY-MM-DD HH:00"
+  if (prop === "time" || prop === "date") return formatTime(String(value));
   // 命中字段且值可转为数字时，保留一位小数
   if (toFixedFields.has(prop)) {
     const num = Number(value);

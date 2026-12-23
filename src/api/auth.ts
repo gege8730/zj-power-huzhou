@@ -65,7 +65,7 @@ export async function getPasswordPolicy(force = false): Promise<PasswordPolicy> 
   // 网络失败先重试一次，仍失败才降级为明文，避免瞬时抖动导致静默明文提交
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await get<PasswordPolicy>('/api/auth/public-key')
+      const res = await get<PasswordPolicy>('/api/auth/public-key', undefined, { skipErrorHandler: true })
       const policy = (res?.DS as PasswordPolicy) || {}
       // 服务端明确返回关闭 RSA 属于正常策略，不算获取失败
       lastPolicyFetchFailed = false
@@ -98,10 +98,11 @@ export async function preparePassword(password: string): Promise<string> {
 /** 账号密码登录 */
 export async function loginApi(payload: LoginPayload) {
   const password = await preparePassword(payload.password)
-  const res = await post<LoginResult>('/api/auth/login', {
-    username: payload.username,
-    password,
-  })
+  const res = await post<LoginResult>(
+    '/api/auth/login',
+    { username: payload.username, password },
+    { skipErrorHandler: true },
+  )
   const data = (res?.DS || {}) as LoginResult
   return {
     token: data.token || data.accessToken || '',
@@ -124,4 +125,5 @@ export function logoutApi() {
 /** 清除公钥缓存（退出登录后调用，避免换账号用到过期公钥） */
 export function clearPasswordPolicyCache() {
   cachedPolicy = null
+  lastPolicyFetchFailed = false
 }

@@ -48,6 +48,7 @@ declare module 'vue' {
     NewEnergyFactorPanel: typeof import('./src/components/newenergy/NewEnergyFactorPanel.vue')['default']
     NewEnergyMap: typeof import('./src/components/newenergy/NewEnergyMap.vue')['default']
     PdfPreviewDialog: typeof import('./src/components/common/PdfPreviewDialog.vue')['default']
+    RadiationStationDialog: typeof import('./src/components/newenergy/RadiationStationDialog.vue')['default']
     RightSidebar: typeof import('./src/components/right/RightSidebar.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']

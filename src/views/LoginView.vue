@@ -148,10 +148,8 @@ async function handleLogin() {
     ElMessage.success('登录成功')
     router.push('/')
   } catch (error) {
-    // 接口异常提示由响应拦截器统一弹出；本地校验类错误（如加密失败）在这里兜底
-    if (error instanceof Error && !error.message.includes('请求')) {
-      ElMessage.error(error.message)
-    }
+    // 登录 / 公钥接口已跳过拦截器统一提示，这里统一兜底（本地校验或接口错误）
+    ElMessage.error(error instanceof Error && error.message ? error.message : '登录失败')
   } finally {
     loading.value = false
   }

@@ -16,23 +16,24 @@
       <button type="button" class="warn-list-btn" @click="openDetail()">预警列表</button>
     </div>
 
-    <div class="warn-tabs">
-      <button
-        v-for="tab in tabs"
-        :key="tab.key"
-        type="button"
-        class="warn-tab"
-        :class="[`warn-tab--${tab.key}`, { 'is-active': activeTab === tab.key }]"
-        @click="activeTab = tab.key"
-      >
-        <span class="warn-tab-name">{{ tab.name }}</span>
-        <span class="warn-tab-count">({{ tab.count }})</span>
-      </button>
-    </div>
-
     <!-- 灾种 × 影响程度 矩阵：每行一个灾种，红/橙/黄/蓝四列分别是该灾种的条数（列含义由上方 tab 表达，不再重复表头） -->
     <div class="warn-table">
       <div class="warn-rows custom-scrollbar">
+        <div class="warn-tabs">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            type="button"
+            class="warn-tab"
+            :class="[`warn-tab--${tab.key}`, { 'is-active': activeTab === tab.key }]"
+            :aria-label="`${tab.name} (${tab.count})`"
+            @click="activeTab = tab.key"
+          >
+            <span class="warn-tab-name">{{ tab.name }}</span>
+            <span v-if="tab.key !== 'all'" class="warn-tab-short" aria-hidden="true">{{ tab.name.replace('预警', '') }}</span>
+            <span class="warn-tab-count">({{ tab.count }})</span>
+          </button>
+        </div>
         <div v-for="row in matrixRows" :key="row.name" class="warn-row">
           <!-- 点灾种名：直接调起该灾种的第一条预警信号详情 -->
           <button
@@ -198,6 +199,8 @@ const emptyText = computed(() => {
 <style scoped>
 /* 设计稿右栏三块高度 238 : 134 : 437 */
 .warning-panel {
+  --warn-columns: minmax(7.9rem, 2fr) repeat(4, minmax(0, 1fr));
+  --warn-column-gap: clamp(0.1rem, 0.25vw, 0.3rem);
   flex: 238 1 0;
   min-height: 0;
 }
@@ -274,12 +277,16 @@ const emptyText = computed(() => {
 }
 
 .warn-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: clamp(0.1rem, 0.16vw, 0.18rem);
+  grid-template-columns: var(--warn-columns);
+  column-gap: var(--warn-column-gap);
   height: clamp(2.3rem, 2.7rem, 2.85rem);
-  margin-bottom: clamp(0.42rem, 0.62vh, 0.6rem);
+  padding: 0 1px;
+  background: #082a57;
 }
 
 .warn-tab {
@@ -301,10 +308,25 @@ const emptyText = computed(() => {
 }
 
 .warn-tab-name,
+.warn-tab-short,
 .warn-tab-count {
   font-size: var(--font-label);
   line-height: 1.2;
   white-space: nowrap;
+}
+
+.warn-tab-short {
+  display: none;
+}
+
+@container (max-width: 20rem) {
+  .warn-tab:not(.warn-tab--all) .warn-tab-name {
+    display: none;
+  }
+
+  .warn-tab-short {
+    display: block;
+  }
 }
 
 .warn-tab--red {
@@ -344,11 +366,9 @@ const emptyText = computed(() => {
 
 .warn-row {
   display: grid;
-  /* 类型列要同时装下图标与「雷雨大风」四个字（1024×640 最小尺寸下也不能省略号），
-     红/橙/黄/蓝四列仍等宽 */
-  grid-template-columns: minmax(7.9rem, 2fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: var(--warn-columns);
   align-items: center;
-  column-gap: clamp(0.1rem, 0.25vw, 0.3rem);
+  column-gap: var(--warn-column-gap);
 }
 
 .warn-rows {
@@ -363,7 +383,6 @@ const emptyText = computed(() => {
 .warn-row {
   flex: 0 0 auto;
   min-height: clamp(1.7rem, 2rem, 2.2rem);
-  padding: 0 clamp(0.3rem, 0.4vw, 0.5rem);
   background: linear-gradient(90deg, rgba(4, 45, 97, 0.92), rgba(5, 47, 103, 0.92));
   border: 1px solid rgba(42, 130, 220, 0.35);
 }
@@ -374,7 +393,7 @@ const emptyText = computed(() => {
   align-items: center;
   gap: clamp(0.22rem, 0.35vw, 0.42rem);
   min-width: 0;
-  padding: 0;
+  padding: 0 0 0 clamp(0.3rem, 0.4vw, 0.5rem);
   border: none;
   background: none;
   color: inherit;
@@ -495,6 +514,7 @@ const emptyText = computed(() => {
 <!-- panel-body 由 BasePanel 渲染，父组件 scoped 样式命中不到 -->
 <style>
 .warning-body {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 0;

@@ -167,9 +167,9 @@ defineProps<{
 }>();
 
 dayjs.locale("zh-cn");
-let currentTime = ref(dayjs().format("HH:mm:ss"));
-let date = dayjs().format("YYYY年MM月DD日");
-let week = dayjs().format("dddd");
+const currentTime = ref(dayjs().format("HH:mm:ss"));
+const date = ref(dayjs().format("YYYY年MM月DD日"));
+const week = ref(dayjs().format("dddd"));
 const router = useRouter();
 const route = useRoute();
 const layoutStore = useLayoutStore();
@@ -270,6 +270,7 @@ async function handleLogout() {
   }
 
   userStore.logout();
+  clearPasswordPolicyCache();
   ElMessage.success("已退出登录");
   router.replace("/login");
 }
@@ -306,8 +307,15 @@ function goHome() {
 
 function startClock() {
   clearInterval(timer);
+  const syncClock = () => {
+    const now = dayjs();
+    currentTime.value = now.format("HH:mm:ss");
+    date.value = now.format("YYYY年MM月DD日");
+    week.value = now.format("dddd");
+  };
+  syncClock();
   timer = setInterval(() => {
-    currentTime.value = dayjs().format("HH:mm:ss");
+    syncClock();
   }, 500);
 }
 
@@ -442,7 +450,7 @@ onUnmounted(() => {
   z-index: 2;
 }
 .left_tab {
-  width: clamp(26rem, 1vw, 29rem);
+  width: clamp(26rem, 26rem, 29rem);
   height: clamp(2.2rem, 1vh, 2.3rem);
   background: url("../../assets/home/left_tab.png") no-repeat;
   background-size: 100% 100%;
@@ -487,8 +495,8 @@ onUnmounted(() => {
 }
 .right_tab {
   position: absolute;
-  right: clamp(16.5rem, 2vw, 21rem);
-  width: clamp(29rem, 1vw, 32rem);
+  right: clamp(16.5rem, 16.5rem, 21rem);
+  width: clamp(29rem, 29rem, 32rem);
   height: clamp(2.2rem, 1vh, 2.3rem);
   background: url(../../assets/home/right_tab.png) no-repeat;
   background-size: 100% 100%;

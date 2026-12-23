@@ -55,7 +55,7 @@
           <el-checkbox v-model="liveForm.enabled">实况查询</el-checkbox>
         </div>
         <div class="query-card-body">
-          <div class="query-row">
+          <div class="query-row query-row--time-range">
             <span class="row-label">时间范围</span>
             <div class="time-group">
               <el-date-picker
@@ -64,7 +64,7 @@
                 format="YYYY-MM-DD"
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
-                style="width: 150px;" 
+                style="width: 130px;"
                 class="date-control"
                 :disabled-date="disabledPastDate"
               />
@@ -76,6 +76,7 @@
                 end="23:00"
                 :max-time="liveMaxTime(liveForm.startDate)"
                 placeholder="时次"
+                :clearable="false"
               />
             </div>
             <span class="row-sep">至</span>
@@ -83,10 +84,10 @@
               <el-date-picker
                 v-model="liveForm.endDate"
                 type="date"
-                style="width: 150px;" 
                 format="YYYY-MM-DD"
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
+                style="width: 130px;"
                 class="date-control"
                 :disabled-date="disabledPastDate"
               />
@@ -98,6 +99,7 @@
                 end="23:00"
                 :max-time="liveMaxTime(liveForm.endDate)"
                 placeholder="时次"
+                :clearable="false"
               />
             </div>
           </div>
@@ -152,7 +154,7 @@
                 v-model="forecastForm.startDate"
                 type="date"
                 format="YYYY-MM-DD"
-                style="width: 150px;" 
+                style="width: 150px;"
                 value-format="YYYY-MM-DD"
                 placeholder="选择日期"
                 class="date-control"
@@ -166,6 +168,7 @@
                 step="01:00"
                 end="23:00"
                 placeholder="时次"
+                :clearable="false"
               />
             </div>
           </div>
@@ -254,7 +257,7 @@
             <el-table-column
               v-for="slot in timeSlots"
               :key="slot"
-              :label="slot"
+              :label="formatSlotLabel(slot)"
               align="center"
             >
               <el-table-column
@@ -495,9 +498,9 @@ const forecastForm = reactive({
   factors: ["rain"] as string[],
 });
 
-const liveStartTime = computed(() => liveForm.startDate ? `${liveForm.startDate} ${liveForm.startHour}:00` : "");
-const liveEndTime = computed(() => liveForm.endDate ? `${liveForm.endDate} ${liveForm.endHour}:00` : "");
-const forecastStartTime = computed(() => forecastForm.startDate ? `${forecastForm.startDate} ${forecastForm.startHour}:00` : "");
+const liveStartTime = computed(() => (liveForm.startDate && liveForm.startHour ? `${liveForm.startDate} ${liveForm.startHour}:00` : ""));
+const liveEndTime = computed(() => (liveForm.endDate && liveForm.endHour ? `${liveForm.endDate} ${liveForm.endHour}:00` : ""));
+const forecastStartTime = computed(() => (forecastForm.startDate && forecastForm.startHour ? `${forecastForm.startDate} ${forecastForm.startHour}:00` : ""));
 
 const liveFactorOptions = computed(() => liveFactorSets[liveForm.queryMode] ?? []);
 
@@ -588,13 +591,20 @@ const liveRangeLabel = computed(() => {
 });
 
 const forecastRangeLabel = computed(() => {
-  if (!forecastForm.startDate || !forecastForm.startHour) return "预报数据";
+  if (!forecastForm.startDate || !forecastForm.startHour) return "";
   const hours = forecastForm.hourSelect === "hour24" ? 24 : 12;
   const start = dayjs(`${forecastForm.startDate} ${forecastForm.startHour}:00`);
-  if (!start.isValid()) return "预报数据";
+  if (!start.isValid()) return "";
   const end = start.add(hours, "hour");
   return `${start.format("YYYY-MM-DD HH:mm")}~${end.format("YYYY-MM-DD HH:mm")}`;
 });
+
+/** 时次列 key 为 `YYYY-MM-DD HH:mm-HH:mm`（保证跨天不碰撞），展示为 `MM-DD HH:mm-HH:mm` */
+function formatSlotLabel(slot: string): string {
+  if (slot === "时段汇总") return slot;
+  const match = /^\d{4}-(\d{2}-\d{2}) (\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(slot);
+  return match ? `${match[1]} ${match[2]}-${match[3]}` : slot;
+}
 
 function toText(value: unknown): string {
   return value === null || value === undefined || value === "" ? "-" : String(value);
@@ -703,7 +713,9 @@ const hasLiveColumns = computed(() => {
 });
 
 //ceshi
-const hasForecastColumns = computed(() => Object.values(forecastColumnVisible.value).some(Boolean));
+const hasForecastColumns = computed(
+  () => Object.keys(forecastRowsMap.value).length > 0 && Object.values(forecastColumnVisible.value).some(Boolean),
+);
 
 // 仅需合并区县列
 function mergeResultRows({ row, column, rowIndex }: { row: ResultRow; column: { property: string }; rowIndex: number }) {
@@ -765,6 +777,7 @@ async function handleLiveQuery(options: { silent?: boolean } = {}) {
     }
   }
 
+  currentPage.value = 1;
   liveLoading.value = true;
   const requestId = ++liveRequestId;
   
@@ -802,8 +815,8 @@ async function handleLiveQuery(options: { silent?: boolean } = {}) {
         times.forEach((time, index) => {
           const start = dayjs(time);
           const end = start.add(1, "hour");
-          // 格式：13:00-14:00
-          const slotName = `${start.format("HH:mm")}-${end.format("HH:mm")}`;
+          // key 带日期避免跨天碰撞（如 12-18 13:00-14:00），展示由 formatSlotLabel 负责
+          const slotName = `${start.format("YYYY-MM-DD HH:mm")}-${end.format("HH:mm")}`;
           slotsSet.add(slotName);
           
           grouped[key][slotName] = {
@@ -859,6 +872,7 @@ async function handleForecastQuery(options: { silent?: boolean } = {}) {
   }
 
   forecastLoading.value = true;
+  currentPage.value = 1;
   const requestId = ++forecastRequestId;
   const params = {
     ptime: dayjs(forecastStartTime.value).startOf("hour").format("YYYYMMDDHHmmss"),
@@ -1016,7 +1030,7 @@ async function handleDownload() {
       while (slotEnd + 1 < liveStart + live.length && live[slotEnd + 1 - liveStart].slot === slot) {
         slotEnd += 1;
       }
-      headerRows[1][slotStart] = slot;
+      headerRows[1][slotStart] = formatSlotLabel(slot);
       if (slotEnd > slotStart) {
         merges.push(`${letter(slotStart)}2:${letter(slotEnd)}2`);
       }
@@ -1183,7 +1197,7 @@ watch(
 
 .action-btn {
   width: clamp(6rem, 12vw, 7.5rem);
-  height: clamp(2.6rem, 2.8vh, 2rem);
+  height: clamp(2rem, 2.8vh, 2.6rem);
   padding: 0 0.9rem;
   font-size: clamp(0.8rem, 0.8vw, 0.92rem);
   background-color: #013764 !important;
@@ -1253,8 +1267,46 @@ watch(
   gap: 0.4rem;
 }
 
+.query-row--time-range {
+  flex-wrap: nowrap;
+  gap: 0.4rem;
+}
+
+.query-row--time-range .row-label {
+  min-width: 3.5rem;
+}
+
+.query-row--time-range .time-group {
+  flex: 0 0 auto;
+  min-width: 0;
+  gap: 0.35rem;
+}
+
+.query-row--time-range .date-control {
+  width: 130px;
+  min-width: 0;
+  flex: 0 0 130px;
+}
+
+.query-row--time-range .hour-control {
+  width: 7.5rem;
+  flex: 0 0 7.5rem;
+}
+
 .hour-control {
   width: 7.6rem;
+}
+
+.date-control,
+.hour-control {
+  font-size: 0.9rem;
+}
+
+:deep(.date-control .el-input__inner),
+:deep(.hour-control .el-input__inner),
+:deep(.hour-control .el-select__selected-item) {
+  font-size: 0.9rem;
+  font-family: inherit;
 }
 
 .factor-group {
@@ -1551,6 +1603,11 @@ watch(
 :deep(.el-select__selected-item.el-select__placeholder) {
   color: #fff !important;
   font-size: clamp(0.8rem, 0.8vw, 0.92rem);
+}
+
+:deep(.hour-control .el-select__selected-item.el-select__placeholder) {
+  font-size: 0.9rem;
+  font-family: inherit;
 }
 </style>
 

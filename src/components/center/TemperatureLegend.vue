@@ -41,6 +41,7 @@ const layerStore = useLayerToolbarStore()
 const legendItems = computed(() => {
   const stops = store.mapRenderData.colorConfig?.stops || []
   return [...stops]
+    .filter((item) => item.value !== -999999)
     .sort((a, b) => b.value - a.value)
     .map((item) => ({
       ...item,

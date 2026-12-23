@@ -5,7 +5,7 @@ import dayjs from 'dayjs'
 /**
  * 地质灾害气象风险预警（按日期取风险县列表）。
  * 走轻量（无签名）客户端请求 GET /api/hazard/forecast?date=YYYY-MM-DD。
- * 接口失败时降级为空风险列表 —— 页面有自己的「暂无风险」状态，不会崩。
+ * 接口尚未部署或暂时不可用时降级为空风险列表，避免地质灾害页因此无法打开。
  */
 
 /** 最近一次拉取是否失败，UI 可在需要时据此区分「无风险」与「拉取失败」 */
@@ -39,8 +39,9 @@ export async function getHazardForecast(date: string): Promise<HazardForecastRes
     }
     lastFetchFailed = true
     return emptyForecast(date)
-  } catch {
+  } catch (error) {
     lastFetchFailed = true
+    console.warn('[getHazardForecast] 风险预警接口不可用，使用空风险兜底', error)
     return emptyForecast(date)
   }
 }

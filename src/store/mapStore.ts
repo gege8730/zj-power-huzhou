@@ -816,6 +816,8 @@ export const useMapStore = defineStore('map', () => {
     mapRenderData.value.convectionData = null
     mapRenderData.value.colorConfig = null
     mapRenderData.value.loading = false
+    // 当前帧已被整体替换，旧要素/旧时次的已解析网格不再复用，避免切回同一帧时命中过期缓存
+    clearParsedGridCache([])
     // 切换要素时上一要素的雷达帧与图片都不再适用
     releaseRadarImageUrl()
     radarFrames.value = {}
@@ -1207,7 +1209,7 @@ export const useMapStore = defineStore('map', () => {
         || await downloadGrbGridFile({ ptime: file.ptime, filePath: file.filePath }))
       if (!isCurrentRefresh(ctx)) return
       grbProductImageCache.value[imageCacheKey] = blob || grbProductImageCache.value[imageCacheKey]
-      const config = cachedGrid ? mapRenderData.value.colorConfig : await loadCurrentColorConfig()
+      const config = cachedGrid && mapRenderData.value.colorConfig ? mapRenderData.value.colorConfig : await loadCurrentColorConfig()
       if (!isCurrentRefresh(ctx, false)) return
       mapRenderData.value.colorConfig = config || mapRenderData.value.colorConfig
       mapRenderData.value.gridData = cachedGrid || await getCachedGrid(imageCacheKey, async () => {
@@ -2092,7 +2094,7 @@ export const useMapStore = defineStore('map', () => {
     mapRenderData.value.loading = true
     mapRenderData.value.error = null
     try {
-      const response = await getScmocCloudFileList({ prodCode: HOME_CLOUD_PROD_CODE })
+      const response = await getScmocCloudFileList({ prodCode: HOME_CLOUD_PROD_CODE, limitCnt: 1000 })
       if (requestSelection !== currentSelection.value) return
       const allFiles = (Array.isArray(response.DS) ? response.DS : [])
         .filter((item) => /^\d{14}$/.test(item.ptime || ''))
@@ -2817,7 +2819,9 @@ function getForecastStartTime(time: Dayjs, duration: string) {
   // 例如当前 15 时，最近完成时段为 12-14，起报时间取 14 时。
   const completedCycleEnd = time.subtract(1, 'hour')
   const cycleEndHour = Math.floor(completedCycleEnd.hour() / 3) * 3 + 2
-  return completedCycleEnd.hour(cycleEndHour).minute(0).second(0).millisecond(0)
+  const result = completedCycleEnd.hour(cycleEndHour).minute(0).second(0).millisecond(0)
+  // 凌晨 01:00–02:59 时 completedCycleEnd 落到当日 00:xx，算出的 02:00 会晚于当前时间，回退到前一日 23:00
+  return result.isAfter(time) ? result.subtract(3, 'hour') : result
 }
 
 function getDurationHours(duration: string) {

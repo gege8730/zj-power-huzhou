@@ -66,9 +66,14 @@ interface Props {
   leftInset?: number
   /** 配色模式：辐射（W/m²）或总云量（成） */
   colorMode?: ColorMode
+  /** 辐射预报站点（FY-4B 时序标记）：任何要素下都可叠加显示，点击弹窗查时序 */
+  forecastStations?: Array<{ id: string; name: string; lon: number; lat: number }> | null
 }
 
 const props = defineProps<Props>()
+const emit = defineEmits<{
+  (e: 'station-click', station: { id: string; name: string; lon: number; lat: number }): void
+}>()
 
 const MAP_CENTER: [number, number] = [30.78, 119.86]
 const MAP_ZOOM = 9
@@ -146,9 +151,11 @@ const getColorResources = () => {
   const cached = colorResourceCache.get(preset.fieldName)
   if (cached) return cached
   const config = colorConfig()
+  // 连续色标：原先 step 模式每 100 W/m² 一档，市域内大片同档硬边色块（用户反馈「很粗」）；
+  // 改成连续插值后，配合 fillType=3（单调三次 Hermite）与 LINEAR 纹理过滤得到平滑渐变。
   const created = {
-    colorize: createColorScale(config, { mode: 'step', stopKey: 'stops' }),
-    palette: createPaletteTextureData(config, { mode: 'step', stopKey: 'stops' }),
+    colorize: createColorScale(config, { mode: 'continuous', stopKey: 'stops' }),
+    palette: createPaletteTextureData(config, { mode: 'continuous', stopKey: 'stops' }),
   }
   colorResourceCache.set(preset.fieldName, created)
   return created
@@ -227,22 +234,27 @@ const getGridSource = () => {
 const getFillOptions = () => ({
   ...DEFAULT_GRID_FIELD_FILL_OPTIONS,
   enabled: props.showGrid && props.showFill,
-  fillType: 2,
+  // 3 = 单调三次 Hermite（双三次）插值；Canvas 等值线在 matchFill 下会复用同一采样
+  fillType: 3 as unknown as 0 | 1 | 2,
   opacity: props.showGrid && props.showFill ? 1 : 0,
   colorScaleExtend: { aboveMax: true, belowMin: true },
 })
 
 const getLabelOptions = () => ({
   ...DEFAULT_GRID_FIELD_LABEL_OPTIONS,
-  enabled: props.showGrid && props.showFill && props.showValues,
+  // 填色与数值标注相互独立：关掉填色时仍可只看格点数值
+  enabled: props.showGrid && props.showValues,
   // 与首页 MapCore 的格点标注一致：黑色字、500 字重、同字体栈
   color: '#000',
   fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
   fontWeight: 500,
-  // 卫星格点比 SCMOC 密得多，标注间距要拉大，否则数值会挤成一片
-  minSpacingPx: 130,
+  // 沿用 gridfield 按缩放级别自适应的标注间距（9-10 级约 58px），
+  // 之前固定 130px 把标注压得只剩零星几个，看起来「很粗」
   zoomPresets: [
-    { minSpacingPx: 130, fontSize: 12, minVisibleLabelCols: 6, minVisibleLabelRows: 4 },
+    { maxZoom: 8, minSpacingPx: 76, fontSize: 12, minVisibleLabelCols: 6, minVisibleLabelRows: 4 },
+    { minZoom: 9, maxZoom: 10, minSpacingPx: 58, fontSize: 12, minVisibleLabelCols: 7, minVisibleLabelRows: 5 },
+    { minZoom: 11, maxZoom: 12, minSpacingPx: 40, fontSize: 12, minVisibleLabelCols: 7, minVisibleLabelRows: 5 },
+    { minZoom: 13, minSpacingPx: 26, fontSize: 12, minVisibleLabelCols: 8, minVisibleLabelRows: 6 },
   ],
 })
 
@@ -650,6 +662,34 @@ const buildStationOverlays = () => {
   })
 }
 
+/** 辐射预报站点标记：与站点辐射同一套金橙点位；可点击（stopEvent 让 DOM 收到 click） */
+const forecastStationOverlays: Overlay[] = []
+const buildForecastStationOverlays = () => {
+  if (!rawMap) return
+  forecastStationOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
+  const stations = props.forecastStations
+  if (!stations || !stations.length) return
+  stations.forEach((station) => {
+    const element = document.createElement('div')
+    element.className = 'ne-forecast-station'
+    element.title = `${station.name} - 点击查看 FY-4B 辐射时序`
+    element.innerHTML = '<span class="ne-station-pin"></span>'
+    element.addEventListener('click', (event) => {
+      event.stopPropagation()
+      emit('station-click', station)
+    })
+    const overlay = new Overlay({
+      element,
+      position: fromLonLat([station.lon, station.lat]),
+      positioning: 'bottom-center',
+      offset: [0, -4.5],
+      stopEvent: true,
+    })
+    rawMap?.addOverlay(overlay)
+    forecastStationOverlays.push(overlay)
+  })
+}
+
 /** 下钻高亮：压暗非选中区县 + 描边选中区县，与首页下钻观感一致 */
 const updateRegionHighlight = (targetName: string) => {
   const map = rawMap
@@ -809,9 +849,18 @@ const createMap = async () => {
   }
 
   const [boundaryData, countyData, townData] = await Promise.all([
-    fetch(BOUNDARY_URL).then((res) => res.json()),
-    fetch(COUNTY_URL).then((res) => res.json()),
-    fetch(TOWN_URL).then((res) => res.json()),
+    fetch(BOUNDARY_URL).then((res) => {
+      if (!res.ok) throw new Error(`边界数据加载失败: ${res.status}`)
+      return res.json()
+    }),
+    fetch(COUNTY_URL).then((res) => {
+      if (!res.ok) throw new Error(`区县边界加载失败: ${res.status}`)
+      return res.json()
+    }),
+    fetch(TOWN_URL).then((res) => {
+      if (!res.ok) throw new Error(`乡镇边界加载失败: ${res.status}`)
+      return res.json()
+    }),
   ])
 
   // 加载期间组件可能已卸载（切路由 / HMR），此时地图已销毁，不能再往上加图层
@@ -845,6 +894,7 @@ const createMap = async () => {
   rebuildGrid()
   buildNameOverlays()
   buildStationOverlays()
+  buildForecastStationOverlays()
 
   resizeObserver = new ResizeObserver(() => {
     zjqxMap?.updateSize()
@@ -853,13 +903,18 @@ const createMap = async () => {
   resizeObserver.observe(mapContainer.value)
 }
 
-onMounted(createMap)
+onMounted(() => {
+  void createMap().catch((error) => {
+    console.error('[新能源] 地图初始化失败', error)
+  })
+})
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
   labelOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
   stationOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
+  forecastStationOverlays.splice(0).forEach((overlay) => rawMap?.removeOverlay(overlay))
   removeGridLayer()
   regionMaskLayer = null
   regionOutlineLayer = null
@@ -894,6 +949,7 @@ watch(() => props.colorMode, () => rebuildGrid(false))
 watch(() => [props.showCountyName, props.showTownName], buildNameOverlays)
 watch(() => [props.showStations, props.showStationName, props.showStationValue], buildStationOverlays)
 watch(() => props.stations, buildStationOverlays)
+watch(() => props.forecastStations, buildForecastStationOverlays)
 watch(
   () => props.showCounty,
   (visible) => countyLayer?.setVisible(visible),
@@ -1049,5 +1105,29 @@ defineExpose({ exportImage })
   font-weight: 700;
   line-height: 1.2;
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.8), 0 0 6px rgba(0, 0, 0, 0.5);
+}
+
+/* 辐射预报站点：金橙可点击点位（与站点辐射统一标识） */
+.ne-forecast-station {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.ne-forecast-station .ne-station-pin {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid rgba(198, 242, 255, 0.95);
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff8b0 0 26%, #ffb524 58%, rgba(255, 132, 0, 0.7) 100%);
+  box-shadow: 0 0 7px rgba(255, 190, 60, 0.9);
+  transition: transform 0.15s ease;
+}
+.ne-forecast-station:hover .ne-station-pin {
+  transform: scale(1.35);
 }
 </style>

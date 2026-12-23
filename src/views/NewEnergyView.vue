@@ -27,7 +27,9 @@
           :parsed-grid="isStation ? null : mapGrid"
           :color-mode="colorMode"
           :stations="isStation ? stationPoints : null"
+          :forecast-stations="forecastStations"
           :left-inset="mapLeftInset"
+          @station-click="openStationDialog"
         />
 
         <aside class="ne-left">
@@ -134,14 +136,87 @@
               <div class="ne-legend-labels">
                 <span v-for="(item, index) in legendItems" :key="`${item.label}-${index}`">{{ item.label }}</span>
               </div>
-              <div class="ne-legend-bar">
-                <span v-for="(item, index) in legendItems" :key="`${item.label}-bar-${index}`" :style="{ backgroundColor: item.color }" />
-              </div>
+              <div class="ne-legend-bar" :style="{ background: legendGradient }" />
             </div>
           </div>
 
           <!-- 底部：时间轴（样式对齐强对流页面 MapStage / TimeAxis） -->
           <div class="ne-bottom">
+            <div class="ne-bottom-tabs">
+              <!-- 更多时间：唤起原生日期选择器，可选最近 30 天内的任意日期 -->
+              <button type="button" class="ne-more-time" @click="openDatePicker">
+                <svg class="ne-more-time-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M7 2a1 1 0 0 1 1 1v1h8V3a1 1 0 1 1 2 0v1h1a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h1V3a1 1 0 0 1 1-1Zm12 8H5v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9ZM8 13a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm-8 3a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"
+                  />
+                </svg>
+                <span>更多时间</span>
+              </button>
+              <!-- 日期胶囊：预报产品按产品窗口铺日期；FY-4B / 站点辐射取最近 7 天 -->
+              <div class="ne-date-pills">
+                <template v-if="activeForecast">
+                  <button
+                    v-for="day in activeForecast.dayOptions.value"
+                    :key="day.key"
+                    type="button"
+                    class="ne-date-pill"
+                    :class="{ active: activeForecast.selectedDay.value === day.key }"
+                    :title="formatForecastDayTitle(day.key)"
+                    @click="selectForecastDay(day.key)"
+                  >
+                    {{ day.label }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    v-for="day in dayOptions"
+                    :key="day.key"
+                    type="button"
+                    class="ne-date-pill"
+                    :class="{ active: selectedDate === day.key }"
+                    :title="day.title"
+                    @click="selectDay(day.key)"
+                  >
+                    {{ day.label }}
+                  </button>
+                </template>
+              </div>
+              <!-- 右侧圆形日期按钮：同样唤起日期选择器 -->
+              <button type="button" class="ne-date-round" aria-label="选择日期" @click="openDatePicker">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="4" y="5" width="5" height="5" rx="1" />
+                  <rect x="9.5" y="5" width="5" height="5" rx="1" />
+                  <rect x="15" y="5" width="5" height="5" rx="1" />
+                  <rect x="4" y="13" width="5" height="5" rx="1" />
+                  <rect x="9.5" y="13" width="5" height="5" rx="1" />
+                  <rect x="15" y="13" width="5" height="5" rx="1" />
+                </svg>
+              </button>
+              <!-- 原生日期输入：视觉隐藏，仅用于唤起日期选择面板 -->
+              <input
+                v-if="activeForecast"
+                ref="datePickerRef"
+                class="ne-date-native"
+                type="date"
+                :value="forecastDateInputValue"
+                :min="forecastDateRange.min"
+                :max="forecastDateRange.max"
+                aria-label="选择日期"
+                @change="onForecastDatePick"
+              />
+              <input
+                v-else
+                ref="datePickerRef"
+                class="ne-date-native"
+                type="date"
+                :value="selectedDate"
+                :max="todayKey"
+                :min="minDateKey"
+                aria-label="选择日期"
+                @change="onDatePick"
+              />
+            </div>
             <div class="ne-timeline">
               <button
                 class="axis-control axis-prev"
@@ -193,16 +268,24 @@
       </div>
     </div>
   </div>
+
+        <RadiationStationDialog
+          :visible="stationDialogVisible"
+          :station="activeRadiationStation"
+          @close="stationDialogVisible = false"
+        />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import dayjs from 'dayjs'
 import leftBtn from '@/assets/left_arrow.png'
 import rightBtn from '@/assets/right_arrow.png'
 import TopHeader from '@/components/common/TopHeader.vue'
 import NewEnergyFactorPanel from '@/components/newenergy/NewEnergyFactorPanel.vue'
 import NewEnergyMap from '@/components/newenergy/NewEnergyMap.vue'
+import RadiationStationDialog from '@/components/newenergy/RadiationStationDialog.vue'
+import type { RadiationStation } from '@/components/newenergy/fy4bStationSeries'
 import { createForecastProduct, parsePtime, type TimeTick } from '@/components/newenergy/forecastGrid'
 import {
   CLOUD_STOPS,
@@ -227,6 +310,7 @@ import {
   type StaRadiationItem,
 } from '@/api/newEnergy'
 import { parseScmocPngData, SCMOC_PNG_MISSING_VALUE, type ScmocPngGrid } from '@/utils/scmocPng'
+import { HUZHOU_BBOX } from '@/constants/huzhouRegions'
 
 /** FY-4B 辐射产品编码 */
 const FY4B_PROD_CODE = 'FY4B_SSR_SSI'
@@ -250,11 +334,16 @@ const WSP_PROD_CODES = {
 /** 辐射站点查询用的行政编码：湖州市（含下属区县） */
 const HUZHOU_ADMIN_CODE = '330500'
 
+/** 辐射预报站点弹窗：点击地图上的站点标记后按站点经纬度取 FY-4B 格点时序 */
+const stationDialogVisible = ref(false)
+const activeRadiationStation = ref<RadiationStation | null>(null)
+
 const bodyRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 /** 地图铺满整个内容区，湖州要居中在“左栏右侧”的可视区，需要把这部分留白告诉地图 */
 const mapLeftInset = ref(0)
 let bodyObserver: ResizeObserver | null = null
+let todayRefreshTimer: number | null = null
 
 function syncLeftInset() {
   mapLeftInset.value = stageRef.value?.offsetLeft ?? 0
@@ -319,24 +408,122 @@ const legendUnit = computed(() => {
   return 'W/m^2'
 })
 
+/** 连续色条：自上而下与地图 continuous 填色一致（高值在上），辐射模式按色标 value 定位停靠点 */
+const legendGradient = computed(() => {
+  if (colorMode.value === 'radiation') {
+    const stops = [...RADIATION_STOPS].sort((a, b) => b.value - a.value)
+    const max = stops[0].value || 1
+    const parts = stops.map((stop) => `${stop.color} ${(((max - stop.value) / max) * 100).toFixed(2)}%`)
+    return `linear-gradient(180deg, ${parts.join(', ')})`
+  }
+  const colors = legendItems.value.map((item) => item.color)
+  return `linear-gradient(180deg, ${colors.map((color, index) => `${color} ${((index / (colors.length - 1)) * 100).toFixed(2)}%`).join(', ')})`
+})
+
 /**
- * 日期维度：卫星与站点资料按天取文件列表，页面上固定取今天；
- * 今天没有白天有效帧时自动往前找，最多回看 QUICK_DAY_COUNT 天。
+ * 日期维度：卫星与站点资料按天取文件列表，页面上默认取今天；
+ * 手选日期后可回看最近 QUICK_DAY_COUNT 天（7 天外走原生日期框）。
  */
 const QUICK_DAY_COUNT = 7
-/** 产品资料保留天数：再往前接口不会返回文件，自动往前找时也限制到这里 */
+/** 产品资料保留天数：再往前接口不会返回文件 */
 const MAX_DAYS_BACK = 30
 
-const todayKey = dayjs().format('YYYY-MM-DD')
-const minDateKey = dayjs().subtract(MAX_DAYS_BACK, 'day').format('YYYY-MM-DD')
+const todayKey = ref(dayjs().format('YYYY-MM-DD'))
+const minDateKey = computed(() => dayjs(todayKey.value).subtract(MAX_DAYS_BACK, 'day').format('YYYY-MM-DD'))
 /** 当前选中日期（YYYY-MM-DD），FY-4B / 站点辐射共用 */
-const selectedDate = ref(todayKey)
-/** 自动跨日期兜底时记下原日期，用于在页面上说明「为什么不是今天」 */
-const autoSwitchedFrom = ref('')
+const selectedDate = ref(todayKey.value)
+
+/** 非预报要素（FY-4B / 站点）：最近 7 天的日期胶囊；从「更多时间」选了更早的日期时把选中日补在最前 */
+const dayOptions = computed(() => {
+  const days = Array.from({ length: QUICK_DAY_COUNT }, (_, index) => {
+    // 读取 todayKey 建立响应式依赖，跨天后胶囊日期随刷新更新
+    const date = dayjs(todayKey.value).subtract(index, 'day')
+    return { key: date.format('YYYY-MM-DD'), label: date.format('M月D日'), title: date.format('YYYY年M月D日') }
+  })
+  const key = selectedDate.value
+  if (key && !days.some((day) => day.key === key)) {
+    const date = dayjs(key)
+    days.unshift({ key, label: date.format('M月D日'), title: date.format('YYYY年M月D日') })
+  }
+  return days
+})
+
+/** 隐藏的原生日期输入：点「更多时间」/ 右侧圆形按钮时唤起浏览器日期面板 */
+const datePickerRef = ref<HTMLInputElement | null>(null)
+
+function openDatePicker() {
+  const input = datePickerRef.value
+  if (!input) return
+  if (typeof input.showPicker === 'function') {
+    try {
+      input.showPicker()
+      return
+    } catch {
+      // 个别浏览器要求真实手势，退回 click 唤起
+    }
+  }
+  input.click()
+}
+
+/** 预报产品切换日期胶囊：只更新选中日，时间轴自动落到该天最近的时次 */
+function selectForecastDay(key: string) {
+  const product = activeForecast.value
+  if (!product || product.selectedDay.value === key) return
+  stopPlay()
+  product.selectedDay.value = key
+  if (!product.ticks.value.some((tick) => !tick.disabled)) {
+    product.grid.value = null
+    return
+  }
+  void selectTick(product.nearestTickIndex(key))
+}
+
+const forecastDateInputValue = computed(() => {
+  const key = activeForecast.value?.selectedDay.value ?? ''
+  return key.length === 8 ? `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}` : ''
+})
+
+const forecastDateRange = computed(() => {
+  const days = activeForecast.value?.dayOptions.value ?? []
+  const toInput = (key: string) => `${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}`
+  return {
+    min: days.length ? toInput(days[0].key) : '',
+    max: days.length ? toInput(days[days.length - 1].key) : '',
+  }
+})
+
+function onForecastDatePick(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  if (!value) return
+  selectForecastDay(value.replace(/-/g, ''))
+}
+
+function selectDay(dateKey: string) {
+  if (dateKey === selectedDate.value) return
+  stopPlay()
+  selectedDate.value = dateKey
+  tickIndex.value = 0
+  if (isStation.value) {
+    stationTimes.value = []
+    stationPoints.value = []
+    void loadStationTimeList()
+    return
+  }
+  fy4bFiles.value = []
+  parsedGrid.value = null
+  errorMessage.value = ''
+  void loadFy4bFileList()
+}
+
+function onDatePick(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  if (!value) return
+  selectDay(value)
+}
 
 /** 与今天相差的天数（今天 0、昨天 1…），地图示意格点场用它做轻微扰动 */
 const dayOffset = computed(() =>
-  dayjs().startOf('day').diff(dayjs(selectedDate.value).startOf('day'), 'day'),
+  dayjs(todayKey.value).startOf('day').diff(dayjs(selectedDate.value).startOf('day'), 'day'),
 )
 
 const fy4bFiles = ref<Fy4bGridFile[]>([])
@@ -383,7 +570,7 @@ const ecProduct = createForecastProduct({
   flipLatitude: true,
   unit: 'W/m²',
   error: errorMessage,
-  fetchList: async () => (await getEcRadiationFileList({ prodCode: EC_PROD_CODE }))?.DS,
+  fetchList: async () => (await getEcRadiationFileList({ prodCode: EC_PROD_CODE, limitCnt: 1000 }))?.DS,
   fetchFile: (file) => downloadEcRadiationFile({ ptime: file.ptime, filePath: file.filePath }),
 })
 
@@ -399,7 +586,7 @@ const cloudProduct = createForecastProduct({
   valueScale: 0.1,
   unit: '成',
   error: errorMessage,
-  fetchList: async () => (await getScmocCloudFileList({ prodCode: SCMOC_CLOUD_PROD_CODE }))?.DS,
+  fetchList: async () => (await getScmocCloudFileList({ prodCode: SCMOC_CLOUD_PROD_CODE, limitCnt: 1000 }))?.DS,
   fetchFile: (file) => downloadScmocCloudFile({ ptime: file.ptime, filePath: file.filePath }),
 })
 
@@ -418,7 +605,7 @@ function createWspProduct(name: string, prodCode: string, titleSuffix: string, m
     flipLatitude: true,
     unit: minuteStep < 60 ? 'W/m²' : '%',
     error: errorMessage,
-    fetchList: async () => (await getWspProductFileList({ prodCode }))?.DS,
+    fetchList: async () => (await getWspProductFileList({ prodCode, limitCnt: 1000 }))?.DS,
     fetchFile: (file) => downloadWspProductFile({ ptime: file.ptime, filePath: file.filePath }),
   })
 }
@@ -457,13 +644,30 @@ const loadingText = computed(() => {
   return ''
 })
 
-/** 当前 FY-4B 帧是否整幅缺测：夜间没有太阳辐射，产品数据区全为填充值 */
+/**
+ * 当前 FY-4B 帧在湖州市域内是否有有效辐射格点。
+ * 夜间产品数据区整幅为填充值；也有整幅有值、但湖州市域恰为空白（低太阳高度角）的情况，
+ * 两种都要提示，否则用户只看到一张没有填色的地图。
+ */
 const fy4bAllMissing = computed(() => {
   const grid = parsedGrid.value
   if (!isFy4b.value || !grid) return false
-  const values = grid.values
-  for (let index = 0; index < values.length; index += 1) {
-    if (values[index] !== SCMOC_PNG_MISSING_VALUE) return false
+  const { meta, values } = grid
+  const west = Math.max(HUZHOU_BBOX.west, meta.sLon)
+  const east = Math.min(HUZHOU_BBOX.east, meta.sLon + (meta.width - 1) * meta.lonStep)
+  const south = Math.max(HUZHOU_BBOX.south, meta.sLat)
+  const north = Math.min(HUZHOU_BBOX.north, meta.sLat + (meta.height - 1) * meta.latStep)
+  if (east < west || north < south) return true
+  const colStart = Math.max(0, Math.ceil((west - meta.sLon) / meta.lonStep - 1e-6))
+  const colEnd = Math.min(meta.width - 1, Math.floor((east - meta.sLon) / meta.lonStep + 1e-6))
+  const rowStart = Math.max(0, Math.ceil((south - meta.sLat) / meta.latStep - 1e-6))
+  const rowEnd = Math.min(meta.height - 1, Math.floor((north - meta.sLat) / meta.latStep + 1e-6))
+  for (let row = rowStart; row <= rowEnd; row += 1) {
+    const base = row * meta.width
+    for (let col = colStart; col <= colEnd; col += 1) {
+      const value = values[base + col]
+      if (Number.isFinite(value) && value !== SCMOC_PNG_MISSING_VALUE && value < 9999) return false
+    }
   }
   return true
 })
@@ -477,7 +681,7 @@ const forecastDayEmpty = computed(() => {
 })
 
 /**
- * 空数据提示：把「接口报错」「自动跳到别的日期」「夜间无辐射」这几种原本静默的情况说出来，
+ * 空数据提示：把「接口报错」「夜间无辐射」这几种原本静默的情况说出来，
  * 否则用户只看到一张没有填色的地图，会以为页面没渲染。
  */
 const emptyHintText = computed(() => {
@@ -485,13 +689,9 @@ const emptyHintText = computed(() => {
   if (forecastDayEmpty.value) {
     return `${formatForecastDayTitle(activeForecast.value?.selectedDay.value ?? '')}暂无该要素预报时次`
   }
-  // 下面两条都是 FY-4B 卫星辐射专属，切到预报要素后不能继续显示
+  // 下面一条是 FY-4B 卫星辐射专属，切到预报要素后不能继续显示
   if (!isFy4b.value) return ''
-  if (autoSwitchedFrom.value) {
-    const from = autoSwitchedFrom.value === todayKey ? '今天' : dayjs(autoSwitchedFrom.value).format('M月D日')
-    return `${from}暂无可用的白天辐射时次，已自动切换到 ${dayjs(selectedDate.value).format('M月D日')}`
-  }
-  if (fy4bAllMissing.value) return '该时次无太阳辐射数据（夜间），建议切换到 06—18 时的白天时次'
+  if (fy4bAllMissing.value) return '该时次湖州市域内无有效太阳辐射数据（可能为夜间或低太阳高度角），建议切换到 06—18 时的白天时次'
   return ''
 })
 
@@ -567,7 +767,7 @@ const title = computed(() => {
     const tick = stationTicks.value[tickIndex.value]
     if (tick) return `${parsePtime(tick.key).format('YYYY年M月D日HH:mm')} 站点辐射分布图`
   }
-  return `2026年10月20日${hour.value}时 整点辐射分布图`
+  return `${dayjs().format('YYYY年M月D日')}${hour.value}时 整点辐射分布图`
 })
 
 /** 选中日期的文件列表时间范围（dateKey 为 YYYY-MM-DD） */
@@ -579,40 +779,26 @@ function dayRange(dateKey: string) {
   }
 }
 
-/** 白天有效时段：卫星辐射产品在这个区间外基本是整幅缺测 */
-const DAYLIGHT_START_HOUR = 6
-const DAYLIGHT_END_HOUR = 18
-
 /**
- * FY-4B 默认时次：不再无脑取列表最后一帧。
- * 夜间帧整幅缺测（全 255），落在那一帧地图就是空白，看起来像「没渲染」。
- * 今天且当前在白天 → 落最近的时次；否则（夜间 / 历史日期）→ 落最接近正午的有效帧。
+ * 辐射实况默认取当前时刻的时次：例如 14:35 取 14:30 那一帧、23:00 取 23:00 那一帧。
+ * 不再为了避开夜间缺测而改取正午或往前找日期——当前时次没有有效辐射就如实留空。
  */
 function pickDefaultFy4bTick(list: Fy4bGridFile[]) {
   if (!list.length) return 0
   const now = dayjs()
-  const isToday = dayjs(selectedDate.value).isSame(now, 'day')
-  const nowHour = now.hour() + now.minute() / 60
-  const target = isToday && nowHour >= DAYLIGHT_START_HOUR && nowHour <= DAYLIGHT_END_HOUR
-    ? nowHour
-    : 12
-
-  let best = -1
+  const targetMinute = now.hour() * 60 + now.minute()
+  let best = 0
   let bestDistance = Infinity
   list.forEach((file, index) => {
     const time = parsePtime(file.ptime)
     if (!time.isValid()) return
-    const hour = time.hour() + time.minute() / 60
-    // 优先在白天时段里找；白天一帧都没有（理论上不会）再退回全列表
-    if (hour < DAYLIGHT_START_HOUR || hour > DAYLIGHT_END_HOUR) return
-    const distance = Math.abs(hour - target)
+    const distance = Math.abs(time.hour() * 60 + time.minute() - targetMinute)
     if (distance < bestDistance) {
       bestDistance = distance
       best = index
     }
   })
-  if (best >= 0) return best
-  return Math.max(0, list.length - 1)
+  return best
 }
 
 /** 拉某一天的 FY-4B 文件列表（已按 ptime 升序） */
@@ -628,48 +814,18 @@ async function fetchFy4bList(dateKey: string) {
   return [...list].sort((a, b) => String(a.ptime).localeCompare(String(b.ptime)))
 }
 
-/** 该日文件列表里是否存在白天时次（决定默认打开的日期要不要往前找） */
-function hasDaylightFrame(list: Fy4bGridFile[]) {
-  return list.some((file) => {
-    const time = parsePtime(file.ptime)
-    if (!time.isValid()) return false
-    const hour = time.hour() + time.minute() / 60
-    return hour >= DAYLIGHT_START_HOUR && hour <= DAYLIGHT_END_HOUR
-  })
-}
-
-async function loadFy4bFileList(options: { fallbackToPreviousDay?: boolean } = {}) {
+async function loadFy4bFileList() {
   listLoading.value = true
   errorMessage.value = ''
   try {
-    let dateKey = selectedDate.value
-    let list = await fetchFy4bList(dateKey)
-    autoSwitchedFrom.value = ''
-
-    // 当天只有夜间帧（凌晨进页面就是这种情况）时，自动往前找最近一天有白天有效帧的日期，
-    // 否则默认打开就是一张没有填色的地图，用户会以为页面没渲染
-    if (options.fallbackToPreviousDay && (!list.length || !hasDaylightFrame(list))) {
-      for (let back = 1; back < QUICK_DAY_COUNT; back += 1) {
-        const candidate = dayjs(dateKey).subtract(back, 'day')
-        if (candidate.isBefore(dayjs(minDateKey), 'day')) break
-        const candidateKey = candidate.format('YYYY-MM-DD')
-        const candidateList = await fetchFy4bList(candidateKey)
-        if (candidateList.length && hasDaylightFrame(candidateList)) {
-          autoSwitchedFrom.value = dateKey
-          selectedDate.value = candidateKey
-          list = candidateList
-          break
-        }
-      }
-    }
-
+    const list = await fetchFy4bList(selectedDate.value)
     fy4bFiles.value = list
     if (!fy4bFiles.value.length) {
       parsedGrid.value = null
       errorMessage.value = '暂无 FY-4B 辐射产品'
       return
     }
-    // 默认落在白天最接近当前时刻的时次（夜间帧整幅缺测，不能默认停在最后一帧）
+    // 默认落在当前时刻最近的时次（当前时次没有数据就显示空图，不跨日期兜底）
     tickIndex.value = pickDefaultFy4bTick(fy4bFiles.value)
     scrollTickIntoView(tickIndex.value)
     await loadFy4bFileAt(tickIndex.value)
@@ -903,7 +1059,7 @@ async function loadStationTimeList() {
       errorMessage.value = '该日期暂无辐射站点资料'
       return
     }
-    tickIndex.value = lastSelectableStationTick()
+    tickIndex.value = currentStationTick()
     await loadStationAt(tickIndex.value)
   } catch (error) {
     console.error('[新能源] 辐射站点时次获取失败', error)
@@ -915,13 +1071,9 @@ async function loadStationTimeList() {
   }
 }
 
-/** 站点模式默认停在最后一个可选（非未来）的时次 */
-function lastSelectableStationTick() {
-  const list = stationTicks.value
-  for (let index = list.length - 1; index >= 0; index -= 1) {
-    if (!list[index].disabled) return index
-  }
-  return 0
+/** 站点实况默认取当前整点时次；当前整点没有观测值就保持空白（不退回更早时次） */
+function currentStationTick() {
+  return dayjs().hour()
 }
 
 let stationSerial = 0
@@ -949,8 +1101,11 @@ async function loadStationAt(index: number) {
     const res = await getStaRadiationByTime({ ptime, adminCode: HUZHOU_ADMIN_CODE })
     const list = Array.isArray(res?.DS) ? res.DS : []
     if (serial !== stationSerial) return
-    stationCache.set(ptime, list)
-    trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
+    // 空数组可能只是该时次尚未到达，不缓存以便再次查询时重新拉取
+    if (list.length) {
+      stationCache.set(ptime, list)
+      trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
+    }
     stationPoints.value = toStationPoints(list)
     // 该时次可能还没有观测值（接口返回空数组）：补一次站点位置，地图上仍有标记点
     if (!stationPoints.value.length) {
@@ -972,14 +1127,28 @@ async function loadStationAt(index: number) {
  * 光伏电站点位字典：站点（光伏电站）位置不随时次变，
  * 某个时次没有观测值时用它占位，保证空地图上也能看到标记点。
  */
-const stationMeta = new Map<string, { name: string; lon: number; lat: number }>()
+const stationMeta = reactive(new Map<string, { name: string; lon: number; lat: number }>())
+/** 地图上的辐射预报站点：只在辐射/云量预报要素下叠加，辐射实况（FY-4B / 站点）不显示预报站点 */
+const forecastStations = computed<RadiationStation[]>(() => {
+  if (!activeForecast.value) return []
+  return Array.from(stationMeta.entries()).map(([id, meta]) => ({ id, name: meta.name, lon: meta.lon, lat: meta.lat }))
+})
+
+function readStationNumber(value: unknown): number {
+  if (value === null || value === undefined) return NaN
+  const text = String(value).trim()
+  return text === '' ? NaN : Number(text)
+}
 
 function rememberStation(item: StaRadiationItem) {
-  const id = String(item.Station_Id_C || item.Station_Name || '')
-  const lon = Number(item.Lon)
-  const lat = Number(item.Lat)
-  if (!id || !Number.isFinite(lon) || !Number.isFinite(lat)) return
-  stationMeta.set(id, { name: String(item.Station_Name || item.Station_Id_C || ''), lon, lat })
+  const id = String(item.Station_Id_C || item.Station_Name || '').trim()
+  const lon = readStationNumber(item.Lon)
+  const lat = readStationNumber(item.Lat)
+  if (!id) return
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
+  if (lon < -180 || lon > 180 || lat < -90 || lat > 90) return
+  if (lon === 0 && lat === 0) return
+  stationMeta.set(id, { name: String(item.Station_Name || item.Station_Id_C || '').trim(), lon, lat })
 }
 
 /** 站点接口字段转地图标注所需的经纬度 + 一位小数值（缺测补 --） */
@@ -987,9 +1156,9 @@ function toStationPoints(list: StaRadiationItem[]) {
   const valueById = new Map<string, string>()
   list.forEach((item) => {
     rememberStation(item)
-    const id = String(item.Station_Id_C || item.Station_Name || '')
+    const id = String(item.Station_Id_C || item.Station_Name || '').trim()
     if (!id) return
-    const raw = Number(item.V14311)
+    const raw = readStationNumber(item.V14311)
     valueById.set(id, Number.isFinite(raw) ? raw.toFixed(1) : '--')
   })
 
@@ -1018,22 +1187,26 @@ async function warmStationMeta() {
     try {
       const res = await getStaRadiationByTime({ ptime, adminCode: HUZHOU_ADMIN_CODE })
       const list = Array.isArray(res?.DS) ? res.DS : []
-      stationCache.set(ptime, list)
-      trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
       if (list.length) {
+        stationCache.set(ptime, list)
+        trimCache(stationCache, STATION_CACHE_LIMIT, [ptime])
         list.forEach(rememberStation)
         return
       }
     } catch {
+      // 失败后允许下次再试，避免会话内永久放弃站点位置
+      metaWarmStarted = false
       return
     }
   }
+  if (!stationMeta.size) metaWarmStarted = false
 }
 
 /** 左侧要素切换：FY-4B 走卫星灰度图，站点辐射走站点接口，欧洲EC / SCMOC总云走预报产品图，其余保持示意格点场 */
 async function onFactorChange(payload: { group: string; key: string; name: string }) {
   stopPlay()
   factorKey.value = payload.key
+  if (activeForecast.value) void ensureForecastStations()
   if (!isFy4b.value) {
     parsedGrid.value = null
   }
@@ -1050,7 +1223,7 @@ async function onFactorChange(payload: { group: string; key: string; name: strin
       await loadFy4bFileList()
       return
     }
-    // 重新进 FY-4B：同样避开夜间全缺测帧
+    // 重新进 FY-4B：默认回到当前时刻时次
     tickIndex.value = pickDefaultFy4bTick(fy4bFiles.value)
     await loadFy4bFileAt(tickIndex.value)
     return
@@ -1060,23 +1233,79 @@ async function onFactorChange(payload: { group: string; key: string; name: strin
       await loadStationTimeList()
       return
     }
-    tickIndex.value = lastSelectableStationTick()
+    tickIndex.value = currentStationTick()
     await loadStationAt(tickIndex.value)
     return
   }
   stationPoints.value = []
 }
 
+function openStationDialog(station: RadiationStation) {
+  activeRadiationStation.value = station
+  stationDialogVisible.value = true
+}
+
+/** 预报产品（EC / WSP / 云量）下也展示辐射站点标记：站点元数据取自辐射站点接口最近有数的时次 */
+let forecastStationLoaded = false
+async function ensureForecastStations() {
+  if (forecastStationLoaded || stationMeta.size) return
+  forecastStationLoaded = true
+  try {
+    // 当前选中日可能没有站点资料（例如未来日期）：依次向前找几天，直到拿到站点位置
+    const windows = [dayRange(selectedDate.value)]
+    for (let offset = 1; offset <= 3; offset += 1) {
+      const key = dayjs(selectedDate.value).subtract(offset, 'day').format('YYYY-MM-DD')
+      windows.push(dayRange(key))
+    }
+    for (const range of windows) {
+      let times: string[] = []
+      try {
+        const res = await getStaRadiationTimeList(range)
+        times = (Array.isArray(res?.DS) ? res.DS : []).map(String).sort().reverse()
+      } catch {
+        continue
+      }
+      for (const ptime of times.slice(0, 6)) {
+        try {
+          const rows = await getStaRadiationByTime({ ptime, adminCode: HUZHOU_ADMIN_CODE })
+          const rowList = Array.isArray(rows?.DS) ? rows.DS : []
+          if (rowList.length) {
+            rowList.forEach(rememberStation)
+            return
+          }
+        } catch {
+          // 该时次可能无数据（接口 500），继续尝试下一个时次
+        }
+      }
+      if (stationMeta.size) return
+    }
+  } catch (error) {
+    console.warn('[新能源] 辐射站点元数据获取失败', error)
+  }
+  // 没取到任何站点时允许下次切换要素再试
+  if (!stationMeta.size) forecastStationLoaded = false
+}
+
 onMounted(() => {
+  const refreshToday = () => {
+    const nextToday = dayjs().format('YYYY-MM-DD')
+    if (nextToday === todayKey.value) return
+    const wasToday = selectedDate.value === todayKey.value
+    todayKey.value = nextToday
+    if (wasToday) selectedDate.value = nextToday
+  }
+  todayRefreshTimer = window.setInterval(refreshToday, 60 * 1000)
+  refreshToday()
   // 左侧面板默认选中 FY-4B 辐射，进页面即加载真实卫星数据；其它要素按各自数据源初始化
   const product = activeForecast.value
   if (product) {
+    void ensureForecastStations()
     void product.loadList().then((hasData) => (hasData ? loadForecastDefault(product) : undefined))
   } else if (isStation.value) {
     void loadStationTimeList()
   } else {
-    // 首次进入允许往前找白天有效帧：夜间打开时不至于直接看到一张空白地图
-    void loadFy4bFileList({ fallbackToPreviousDay: true })
+    // 辐射实况默认取当前时刻的数据，无数据时保持空白
+    void loadFy4bFileList()
   }
 
   nextTick(() => {
@@ -1090,6 +1319,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (todayRefreshTimer !== null) {
+    window.clearInterval(todayRefreshTimer)
+    todayRefreshTimer = null
+  }
   stopPlay()
   bodyObserver?.disconnect()
   bodyObserver = null
@@ -1490,17 +1723,11 @@ onBeforeUnmount(() => {
 }
 
 .ne-legend-bar {
-  display: flex;
-  flex-direction: column;
   width: 0.75rem;
   height: clamp(13rem, 44vh, 22rem);
   overflow: hidden;
   border: 1px solid rgba(180, 220, 250, 0.45);
   border-radius: 0.08rem;
-}
-
-.ne-legend-bar span {
-  flex: 1;
 }
 
 /* ---------- 底部：时间轴（样式对齐强对流页面 MapStage / TimeAxis） ---------- */
@@ -1514,6 +1741,144 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: stretch;
   gap: 0.4rem;
+}
+
+/* 日期选择条：左侧「更多时间」胶囊 + 日期胶囊 + 右侧圆形日历按钮（1:1 复刻参考图） */
+.ne-bottom-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0 0.6rem;
+  min-height: 2.3rem;
+}
+
+.ne-more-time {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 2.3rem;
+  padding: 0 1.15rem 0 0.85rem;
+  border: 1px solid rgba(56, 118, 210, 0.55);
+  border-radius: 1.15rem;
+  background: linear-gradient(180deg, rgba(0, 54, 124, 0.94) 0%, rgba(0, 34, 92, 0.94) 100%);
+  color: rgba(163, 167, 175, 0.96);
+  font-family: inherit;
+  font-size: 0.92rem;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ne-more-time:hover {
+  border-color: rgba(64, 190, 255, 0.9);
+  color: #eaf6ff;
+  box-shadow: 0 0 0.6rem rgba(40, 150, 240, 0.45);
+}
+
+.ne-more-time-icon {
+  flex: 0 0 auto;
+  width: 1.12rem;
+  height: 1.12rem;
+  color: #19c6ff;
+  filter: drop-shadow(0 0 0.32rem rgba(25, 198, 255, 0.6));
+}
+
+.ne-date-pills {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 0.1rem 0.1rem 0.2rem;
+}
+
+.ne-date-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.ne-date-pill {
+  flex: 0 0 auto;
+  height: 2.3rem;
+  min-width: 5.1rem;
+  padding: 0 1.05rem;
+  border: 1px solid rgba(33, 76, 133, 0.9);
+  border-radius: 1.15rem;
+  background: linear-gradient(180deg, rgba(0, 40, 100, 0.94) 0%, rgba(0, 30, 84, 0.94) 100%);
+  color: #d5eaff;
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ne-date-pill:hover {
+  border-color: rgba(74, 158, 250, 0.95);
+  color: #f2f9ff;
+}
+
+.ne-date-pill.active {
+  border-color: rgba(104, 185, 255, 0.95);
+  background: linear-gradient(180deg, #5a9dfb 0%, #2a88f5 55%, #0a78ee 100%);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 0.18rem 0.75rem rgba(15, 118, 238, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.ne-date-round {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.3rem;
+  height: 2.3rem;
+  margin-left: -0.35rem;
+  padding: 0;
+  border: 1px solid rgba(126, 232, 255, 0.9);
+  border-radius: 50%;
+  background: linear-gradient(180deg, #1c8fe8 0%, #0fb4f2 58%, #00d6f4 100%);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 0 0.62rem rgba(31, 209, 242, 0.5), inset 0 0.08rem 0.2rem rgba(255, 255, 255, 0.4);
+  transition: filter 0.18s ease, transform 0.18s ease;
+}
+
+.ne-date-round:hover {
+  filter: brightness(1.12);
+  transform: translateY(-0.04rem);
+}
+
+.ne-date-round:active {
+  transform: scale(0.95);
+}
+
+.ne-date-round svg {
+  width: 1.2rem;
+  height: 1.2rem;
+  fill: #fff;
+  filter: drop-shadow(0 0 0.18rem rgba(255, 255, 255, 0.55));
+}
+
+/* 原生日期输入：视觉隐藏，仅用于唤起系统日期面板 */
+.ne-date-native {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* 欧洲EC 起报时间：蓝色胶囊，贴在日期胶囊右侧 */

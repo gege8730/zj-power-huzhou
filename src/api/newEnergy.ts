@@ -75,6 +75,16 @@ export interface NafpGridFile {
 /** EC 预报文件：本产品 3 小时间隔 */
 export type EcGridFile = NafpGridFile
 
+/** NAFP 预报文件列表查询参数：接口默认只返回很少条数，分页/时间窗都要显式传 */
+export interface NafpFileListParams {
+  prodCode: string
+  /** 起报时间范围（yyyyMMddHHmmss），按 ptime 过滤；不传只返回最新起报时次 */
+  startTime?: string
+  endTime?: string
+  /** 返回条数上限（接口上限小于 2000，常用 1000） */
+  limitCnt?: number
+}
+
 /** SCMOC 云量预报文件：本产品 1 小时间隔 */
 export type ScmocCloudFile = NafpGridFile
 
@@ -82,7 +92,7 @@ export type ScmocCloudFile = NafpGridFile
 const EC_PREFIX = '/SJFW20261119001224'
 
 /** 按产品编码查询 EC 预报文件列表（该产品只返回当前起报时次的一串时效） */
-export async function getEcRadiationFileList(params: { prodCode: string }) {
+export async function getEcRadiationFileList(params: NafpFileListParams) {
   return get<EcGridFile[]>(`${EC_PREFIX}/getNafpEcmfHresBehzOfGridEleTimeListByTimeRange`, params)
 }
 
@@ -95,7 +105,7 @@ export async function downloadEcRadiationFile(params: { ptime: string; filePath:
 const SCMOC_PREFIX = '/SJFW20261027105726'
 
 /** 按产品编码查询 SCMOC 云量预报文件列表（同样只返回当前起报时次的一串时效） */
-export async function getScmocCloudFileList(params: { prodCode: string }) {
+export async function getScmocCloudFileList(params: NafpFileListParams) {
   return get<ScmocCloudFile[]>(`${SCMOC_PREFIX}/getNafpNwfdScmocOfGridEleTimeListByTimeRange`, params)
 }
 
@@ -114,7 +124,7 @@ export type WspGridFile = NafpGridFile
  * 按产品编码查询 WSP 产品文件列表。
  * 产品编码 = 要素 + 步长后缀，例如 TCC_1HOR（总云，逐小时）、SWDOWN_15MIN（总辐射，逐 15 分钟）。
  */
-export async function getWspProductFileList(params: { prodCode: string }) {
+export async function getWspProductFileList(params: NafpFileListParams) {
   return get<WspGridFile[]>(`${WSP_PREFIX}/getSevpNwprWspEnergyOfGridEleTimeListByTimeRange`, params)
 }
 

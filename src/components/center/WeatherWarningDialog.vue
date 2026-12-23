@@ -66,7 +66,7 @@ const warningStore = useWarningStore()
 
 function formatTime(time?: string) {
   if (!time) return ''
-  const value = dayjs(String(time).replace('+08:00', ''))
+  const value = dayjs(String(time))
   return value.isValid() ? value.format('YYYY-MM-DD HH:mm') : time
 }
 </script>

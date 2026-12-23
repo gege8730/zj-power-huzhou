@@ -400,8 +400,11 @@ function downloadImage() {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: clamp(680px, 60vw, 900px);
-  max-width: 92vw;
+  /* 自适应视口：笔记本 1366–1536 宽下约 46vw（≈630–700px），不超过 94vw / 88vh，避免盖住整页 */
+  width: clamp(460px, 46vw, 760px);
+  max-width: 94vw;
+  max-height: 88vh;
+  overflow: auto;
   background: linear-gradient(180deg, rgba(0, 38, 85, 0.9) 0%, rgba(0, 51, 114, 0.9) 100%);
   border: 1px solid #5b9dff;
   border-radius: 2px;
@@ -415,8 +418,8 @@ function downloadImage() {
 /* ==== 标题栏 ==== */
 .popup-top {
   position: relative;
-  height: 35px;
-  padding: 8.75px 11.4px;
+  height: 32px;
+  padding: 7px 10px;
   background: linear-gradient(90deg, rgba(0, 99, 205, 0.6) 0%, rgba(0, 99, 205, 0) 99%);
   overflow: hidden;
   box-sizing: border-box;
@@ -443,9 +446,14 @@ function downloadImage() {
 }
 
 .popup-top-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 19px;
+  line-height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 8px;
   background: linear-gradient(rgb(210, 241, 255) 0%, rgb(234, 250, 254) 100%);
   -webkit-background-clip: text;
   background-clip: text;
@@ -468,26 +476,29 @@ function downloadImage() {
 .popup-dom {
   position: relative;
   z-index: 10;
-  padding: 8.75px 7.12px;
+  padding: 7px 7.12px;
 }
 
 .fa-top {
   display: flex;
-  align-items: stretch;
-  padding-bottom: 8.75px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  padding-bottom: 6px;
   color: #b3d6f9;
 }
 
 .fa-top-date {
-  flex: 0 0 368px;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   margin-right: 7.12px;
-  padding: 1.75px 0;
+  padding: 1px 0;
 }
 
 .fa-top-site {
-  flex: 1;
+  flex: 1 1 170px;
+  min-width: 0;
   display: flex;
   align-items: center;
   margin-right: 7.12px;
@@ -496,13 +507,15 @@ function downloadImage() {
 .fa-top-label {
   white-space: nowrap;
   font-size: 13px;
-  line-height: 31.5px;
+  line-height: 28px;
   margin-right: 7.12px;
+  flex-shrink: 0;
 }
 
 /* 日期控件：源站 el-range-editor 深蓝底 */
 .popup .fa-range {
-  width: 292px;
+  width: clamp(190px, 19vw, 292px);
+  box-sizing: border-box;
 }
 .popup .fa-range .el-range__icon {
   color: #67b6ff;
@@ -534,8 +547,10 @@ function downloadImage() {
 
 /* 要素下拉：源站 el-select__wrapper 渐变 + 内阴影，tag 蓝底 */
 .popup .fa-case-select {
-  width: 264px;
-  min-width: 146px;
+  flex: 1 1 auto;
+  width: clamp(120px, 11vw, 240px);
+  min-width: 0;
+  max-width: 264px;
   margin-left: 7.12px;
 }
 .popup .fa-case-select .el-select__wrapper {
@@ -715,8 +730,8 @@ function downloadImage() {
 
 .fa-echarts-dom {
   width: 100%;
-  height: clamp(240px, 26vh, 320px);
-  margin-top: 8.75px;
+  height: clamp(200px, 24vh, 300px);
+  margin-top: 7px;
 }
 
 .fa-chart-legend {

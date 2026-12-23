@@ -95,6 +95,9 @@ const debouncedStationRefresh = () => {
 /** 整个组件内需要跨 setup 顶层与 onMounted 闭包共享的遮罩动画帧句柄 */
 let regionMaskAnimation = 0
 
+/** onMounted 内及顶层注册的 watch 停止句柄：卸载时统一停止，避免组件销毁后仍响应 store 变化 */
+const mapWatchStoppers: Array<() => void> = []
+
 /**
  * 地图初始中心略微东移：地图画布是全屏铺满（比中间可视列宽得多），
  * 右侧「南浔」站（120.42E）在原中心下会落到右侧面板底下看不见，
@@ -263,28 +266,125 @@ const warningLevelColor = (severity?: string) => ({
     blue: '#4aa8ff',
 }[String(severity || '').toLowerCase()] || '#4aa8ff')
 
+type WarningIconBox = { x1: number; y1: number; x2: number; y2: number }
+
+const warningSeverityRank = (item: WarningItem) => ({ red: 0, orange: 1, yellow: 2, blue: 3 }[String(item.info?.severity || '').toLowerCase()] ?? 9)
+const WARNING_ICON_GAP = 4
+const WARNING_ICON_EDGE_PADDING = 18
+const WARNING_ICON_OFFSETS = (() => {
+    const offsets: Array<[number, number]> = []
+    for (let x = -12; x <= 12; x += 1) {
+        for (let y = -12; y <= 12; y += 1) offsets.push([x, y])
+    }
+    // 由近到远：先横向错开（左右），再纵向错开，保证同一位置的多个图标横向排开
+    return offsets.sort((a, b) => {
+        const distanceA = Math.abs(a[0]) + Math.abs(a[1])
+        const distanceB = Math.abs(b[0]) + Math.abs(b[1])
+        if (distanceA !== distanceB) return distanceA - distanceB
+        const horizontalA = Math.abs(a[0])
+        const horizontalB = Math.abs(b[0])
+        if (horizontalA !== horizontalB) return horizontalB - horizontalA
+        if (a[0] !== b[0]) return b[0] - a[0]
+        return a[1] - b[1]
+    })
+})()
+
+const warningBoxesOverlap = (a: WarningIconBox, b: WarningIconBox) => (
+    a.x1 < b.x2 + 2 && a.x2 + 2 > b.x1 && a.y1 < b.y2 + 2 && a.y2 + 2 > b.y1
+)
+
 const syncHomeWarningFeatures = async () => {
     const source = homeWarningSource
     if (!source) return
 
     const serial = ++warningRenderSerial
+    const map = getOpenLayersMap() as any
     const warnings = !store.isConvectionMode && warningStore.showNoticeIcons ? props.warnings : []
     const placements = warnings
-        .map((item) => ({ item, point: resolveHomeWarningPoint(item) }))
-        .filter((entry): entry is { item: WarningItem; point: [number, number] } => Boolean(entry.point))
-    const iconHeight = Math.round(Math.min(34, Math.max(22, (getOpenLayersMap()?.getSize()?.[0] ?? 1920) / 60)))
-    const occupied = new Map<string, number>()
+        .map((item, index) => ({ item, index, point: resolveHomeWarningPoint(item) }))
+        .filter((entry): entry is { item: WarningItem; index: number; point: [number, number] } => Boolean(entry.point))
+        // 高等级预警优先保留原始落点，其余预警再避让
+        .sort((a, b) => warningSeverityRank(a.item) - warningSeverityRank(b.item) || a.index - b.index)
+    const iconHeight = Math.round(Math.min(34, Math.max(22, (map?.getSize?.()?.[0] ?? 1920) / 60)))
+
+    const loaded = await Promise.all(placements.map(async (entry) => {
+        const iconUrl = resolveWarningIcon(entry.item)
+        const image = iconUrl ? await loadHomeWarningImage(iconUrl) : null
+        const ratio = image && image.naturalHeight > 0 ? image.naturalWidth / image.naturalHeight : 1
+        if (image) {
+            return { ...entry, image, anchorMode: 'bottom' as const, width: Math.max(1, iconHeight * ratio), height: iconHeight }
+        }
+        const size = Math.max(4, iconHeight / 2)
+        return { ...entry, image: null, anchorMode: 'center' as const, width: size, height: size }
+    }))
+    if (serial !== warningRenderSerial || homeWarningSource !== source) return
+
+    const mapSize = map?.getSize?.() ?? [1920, 1080]
+    const canvasRect = mapContainer.value?.getBoundingClientRect()
+    const stageRect = mapContainer.value?.closest('.map-stage')?.getBoundingClientRect()
+    const viewWidth = mapSize[0] ?? canvasRect?.width ?? 1920
+    const viewHeight = mapSize[1] ?? canvasRect?.height ?? 1080
+    const stageLeft = stageRect && canvasRect ? stageRect.left - canvasRect.left : 0
+    const stageTop = stageRect && canvasRect ? stageRect.top - canvasRect.top : 0
+    const stageRight = stageRect && canvasRect ? stageRect.right - canvasRect.left : viewWidth
+    const stageBottom = stageRect && canvasRect ? stageRect.bottom - canvasRect.top : viewHeight
+    const edgePadding = Math.max(WARNING_ICON_EDGE_PADDING, Math.round(iconHeight * 0.6))
+    const safeLeft = stageLeft + edgePadding
+    const safeTop = stageTop + edgePadding
+    const safeRight = stageRight - edgePadding
+    const safeBottom = stageBottom - edgePadding
+    const placedBoxes: WarningIconBox[] = []
     const features: Feature[] = []
 
-    for (const { item, point } of placements) {
-        const key = `${point[0].toFixed(2)},${point[1].toFixed(2)}`
-        const slot = occupied.get(key) ?? 0
-        occupied.set(key, slot + 1)
-        const lon = point[0] + slot * 0.009
-        const iconUrl = resolveWarningIcon(item)
-        const image = iconUrl ? await loadHomeWarningImage(iconUrl) : null
+    for (const entry of loaded) {
+        const { item, point, image, anchorMode, width, height } = entry
+        const coordinate = fromLonLat([point[0], point[1]])
+        const preferredPixel = map?.getPixelFromCoordinate?.(coordinate)
+        const preferred = Array.isArray(preferredPixel)
+            ? [preferredPixel[0], preferredPixel[1]] as [number, number]
+            : [viewWidth / 2, viewHeight / 2] as [number, number]
+        // 落点已在地图可视区域外（被平移/缩放到视野外）时保持真实坐标，不强行拉回视口边缘
+        const inStage = preferred[0] >= stageLeft && preferred[0] <= stageRight
+            && preferred[1] >= stageTop && preferred[1] <= stageBottom
+        let anchorCoordinate = coordinate
+
+        if (inStage) {
+            const halfWidth = width / 2
+            const buildBox = (px: number, py: number): WarningIconBox => (anchorMode === 'bottom'
+                ? { x1: px - halfWidth, y1: py - height, x2: px + halfWidth, y2: py }
+                : { x1: px - halfWidth, y1: py - height / 2, x2: px + halfWidth, y2: py + height / 2 })
+            const clampAnchor = (px: number, py: number): [number, number] => {
+                let minX = safeLeft + halfWidth
+                let maxX = safeRight - halfWidth
+                let minY = anchorMode === 'bottom' ? safeTop + height : safeTop + height / 2
+                let maxY = anchorMode === 'bottom' ? safeBottom : safeBottom - height / 2
+                if (maxX < minX) { minX = (safeLeft + safeRight) / 2; maxX = minX }
+                if (maxY < minY) { minY = (safeTop + safeBottom) / 2; maxY = minY }
+                return [Math.min(Math.max(px, minX), maxX), Math.min(Math.max(py, minY), maxY)]
+            }
+            const baseAnchor = clampAnchor(preferred[0], preferred[1])
+            const stepX = width + WARNING_ICON_GAP
+            const stepY = height + WARNING_ICON_GAP
+            let chosenAnchor: [number, number] | null = null
+            let chosenBox: WarningIconBox | null = null
+            for (const [offsetX, offsetY] of WARNING_ICON_OFFSETS) {
+                const anchor = clampAnchor(baseAnchor[0] + offsetX * stepX, baseAnchor[1] + offsetY * stepY)
+                const box = buildBox(anchor[0], anchor[1])
+                if (placedBoxes.some((other) => warningBoxesOverlap(box, other))) continue
+                chosenAnchor = anchor
+                chosenBox = box
+                break
+            }
+            if (!chosenAnchor || !chosenBox) {
+                chosenAnchor = baseAnchor
+                chosenBox = buildBox(baseAnchor[0], baseAnchor[1])
+            }
+            placedBoxes.push(chosenBox)
+            anchorCoordinate = map?.getCoordinateFromPixel?.(chosenAnchor) ?? coordinate
+        }
+
         const feature = new Feature({
-            geometry: new Point(fromLonLat([lon, point[1]])),
+            geometry: new Point(anchorCoordinate),
             warningItem: item,
         })
         feature.setStyle(new Style({
@@ -302,6 +402,10 @@ const syncHomeWarningFeatures = async () => {
     if (serial !== warningRenderSerial || homeWarningSource !== source) return
     source.clear(true)
     source.addFeatures(features)
+}
+
+const handleHomeWarningMapMove = () => {
+    void syncHomeWarningFeatures()
 }
 
 const handleHomeWarningClick = (event: any) => {
@@ -336,11 +440,11 @@ const handleMapAnalysisClick = (event: any) => {
     factorAnalysisStore.openAnalysis(lng, lat)
 }
 
-watch(
+mapWatchStoppers.push(watch(
     () => [props.warnings, warningStore.showNoticeIcons, store.isConvectionMode],
     () => { void syncHomeWarningFeatures() },
     { immediate: true },
-)
+))
 
 const updateMapSize = () => {
     const map = getOpenLayersMap()
@@ -351,8 +455,11 @@ const updateMapSizeDuringLayoutTransition = () => {
     nextTick(() => {
         updateMapSize()
         syncConvectionMapInset()
+        // 布局/全屏切换会改变地图可视舞台边界，预警图标需要按新边界重新避让
+        void syncHomeWarningFeatures()
         trackTimeout(updateMapSize, 80)
         trackTimeout(updateMapSize, LAYOUT_TRANSITION_DURATION)
+        trackTimeout(() => { void syncHomeWarningFeatures() }, LAYOUT_TRANSITION_DURATION)
     })
 }
 
@@ -622,10 +729,12 @@ onMounted(async () => {
             mainMap.addLayer(homeWarningLayer);
             mainMap.on('singleclick', handleHomeWarningClick);
             mainMap.on('singleclick', handleMapAnalysisClick);
+            mainMap.on('moveend', handleHomeWarningMapMove);
             void syncHomeWarningFeatures();
         }
 
         let layer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
+        let gridLayerRenderResolutionMode: ZJQXOpenLayersGridFieldLayerOptions['renderResolutionMode'] | null = null;
         let visibilityValueLayer: InstanceType<typeof ZJQXGridFieldLayer> | null = null;
         let convectionTownLayer: ConvectionVectorLayer | null = null;
         let convectionOutlineLayer: ConvectionVectorLayer | null = null;
@@ -649,7 +758,9 @@ onMounted(async () => {
                 fill: {
                     ...DEFAULT_GRID_FIELD_FILL_OPTIONS,
                     enabled: fillEnabled,
-                    fillType: 2,
+                    // 3 = 单调三次 Hermite（双三次）插值：着色器对 fillType!==1/2 走 16 点采样，
+                    // 比双线性平滑且保持局部极值；类型声明只写了 0|1|2，这里做一次收窄
+                    fillType: 3 as unknown as 0 | 1 | 2,
                     opacity: fillEnabled ? 1 : 0,
                     colorScaleExtend: {
                         aboveMax: true,  // 大于色标最大值，继续使用最大值颜色填色
@@ -779,6 +890,11 @@ onMounted(async () => {
             store.currentFactorType === 'radiation' ? 'north-to-south' : 'south-to-north'
         );
 
+        // 降水按实际视图分辨率重绘，避免整数 zoom 缓存缩放造成色斑边缘变粗。
+        const getGridRenderResolutionMode = () => (
+            store.currentFactorType === 'precipitation' ? 'view-resolution' : 'integer-zoom'
+        );
+
         const shouldUseVisibilityValueLayer = () => shouldScaleVisibilityForFill()
 
         const getMainGridControlOptions = () => getGridControlOptions({
@@ -825,6 +941,7 @@ onMounted(async () => {
                 zjqxMap.removeZJQXLayer(layer);
                 layer = null;
             }
+            gridLayerRenderResolutionMode = null;
             removeVisibilityValueLayer();
         }
 
@@ -1213,6 +1330,13 @@ onMounted(async () => {
             }
 
             const renderGridData = getRenderGridData(gridData)
+            const renderResolutionMode = getGridRenderResolutionMode();
+
+            if (layer && gridLayerRenderResolutionMode !== renderResolutionMode) {
+                zjqxMap.removeZJQXLayer(layer);
+                layer = null;
+                gridLayerRenderResolutionMode = null;
+            }
 
             if (layer) {
                 // 复用已有图层，仅 update 数据/色标，避免每次 gridData 变化都 new ZJQXGridFieldLayer
@@ -1237,10 +1361,11 @@ onMounted(async () => {
                     popup: false,
                     zIndex: 300,
                     opacity: 1,
-                    renderResolutionMode: 'integer-zoom',
+                    renderResolutionMode,
                     interpolate: true,
                     ratio: 1.15,
                 } as ZJQXOpenLayersGridFieldLayerOptions);
+                gridLayerRenderResolutionMode = renderResolutionMode;
                 zjqxMap!.addZJQXLayer(layer);
             }
             syncVisibilityValueLayer(gridData, colorResources);
@@ -1250,20 +1375,20 @@ onMounted(async () => {
 
         // 网格/色标都是整体替换的对象，用引用比较即可；之前开了 deep: true，
         // 真实 751×901 网格（约 67 万格点）每次切换都会把整个 v 数组逐值遍历一遍。
-        watch(() => [
+        mapWatchStoppers.push(watch(() => [
             store.mapRenderData.gridData,
             store.mapRenderData.colorConfig,
             store.currentFactorType,
             store.productMode,
         ], () => {
             updateGridLayer();
-        }, { immediate: true });
+        }, { immediate: true }));
 
         // 湿度标注精度由 currentFactorType 决定，切换要素时单独刷新一次，
         // 避免只切要素而 gridData / colorConfig 引用不变时格点标注沿用旧精度。
-        watch(() => store.currentFactorType, () => {
+        mapWatchStoppers.push(watch(() => store.currentFactorType, () => {
             applyGridControlOptions();
-        });
+        }));
 
         /** 雷电实况：地闪 + 云闪默认全开，落点跟随时间轴当前时次 */
         const renderLightningForLive = () => {
@@ -1274,34 +1399,34 @@ onMounted(async () => {
         };
 
         // convectionData 同样是整体替换（各处都是直接赋值/置 null），引用比较足够
-        watch(() => [
+        mapWatchStoppers.push(watch(() => [
             store.isConvectionRiskView,
             store.mapRenderData.convectionData,
             store.currentConvectionFrame,
             store.timeline.currentLabel?.filePath,
         ], () => {
             ensureConvectionLayers();
-        }, { immediate: true });
+        }, { immediate: true }));
 
         // 填色/数值/裁剪/乡镇界开关都走 gridfield 图层的 opacity/clip 选项即时生效：
         // OpenLayers 图层渲染在 canvas 上，透明度由库内部合成，外加 CSS transition 会与
         // 其逐帧重绘冲突（动画期间出现闪屏或残留），因此保留即时切换、不引入 CSS 淡入淡出。
-        watch(() => [mapControlStore.gridFillEnabled, mapControlStore.gridValueVisible], () => {
+        mapWatchStoppers.push(watch(() => [mapControlStore.gridFillEnabled, mapControlStore.gridValueVisible], () => {
             applyGridControlOptions();
-        }, { immediate: true });
+        }, { immediate: true }));
 
-        watch(() => mapControlStore.mapClipEnabled, () => {
+        mapWatchStoppers.push(watch(() => mapControlStore.mapClipEnabled, () => {
             applyGridClip();
             convectionTownLayer?.changed();
-        }, { immediate: true });
+        }, { immediate: true }));
 
         // 乡镇界开关变化时，风险面层要跟着去掉/恢复乡镇白色描边
-        watch(() => mapControlStore.townBoundaryVisible, () => {
+        mapWatchStoppers.push(watch(() => mapControlStore.townBoundaryVisible, () => {
             convectionTownStyleCache.clear();
             convectionTownLayer?.changed();
-        });
+        }));
 
-        watch(() => [
+        mapWatchStoppers.push(watch(() => [
             mapControlStore.selectedRegionKey,
             mapControlStore.selectedRegionBoundary,
         ], () => {
@@ -1309,9 +1434,9 @@ onMounted(async () => {
             // 强对流产品的格点按选中地区裁剪，地区变化时需要同步刷新裁剪范围
             applyGridClip();
             renderLightningForLive();
-        }, { immediate: true });
+        }, { immediate: true }));
 
-        watch(() => [
+        mapWatchStoppers.push(watch(() => [
             store.timeline.currentLabel?.dateTime,
             store.timeline.currentLabel?.filePath,
             store.currentSelection,
@@ -1319,9 +1444,9 @@ onMounted(async () => {
             mapControlStore.autoStationEnabled,
         ], () => {
             debouncedStationRefresh()
-        }, { immediate: true });
+        }, { immediate: true }));
 
-        watch(() => store.isConvectionLightningLive, (live, wasLive) => {
+        mapWatchStoppers.push(watch(() => store.isConvectionLightningLive, (live, wasLive) => {
             if (live) {
                 // 时次就绪后由下面的时间轴 watch 触发渲染
                 mapControlStore.setLightningItemsChecked(true, true);
@@ -1332,11 +1457,11 @@ onMounted(async () => {
                 mapControlStore.setLightningItemsChecked(false, false);
                 mapControlStore.clearLightningLayer();
             }
-        }, { immediate: true });
+        }, { immediate: true }));
 
-        watch(() => store.timeline.currentLabel?.filePath, () => {
+        mapWatchStoppers.push(watch(() => store.timeline.currentLabel?.filePath, () => {
             renderLightningForLive();
-        });
+        }));
 
         /**
          * 雷达实况：把 store 备好的 PNG 按固定经纬度范围贴到地图上。
@@ -1379,9 +1504,9 @@ onMounted(async () => {
             map.addLayer(radarImageLayer);
         };
 
-        watch(() => [store.isConvectionRadarLive, store.mapRenderData.radarImageUrl], () => {
+        mapWatchStoppers.push(watch(() => [store.isConvectionRadarLive, store.mapRenderData.radarImageUrl], () => {
             renderRadarImageLayer();
-        }, { immediate: true });
+        }, { immediate: true }));
 
     } catch (error) {
         console.error('Failed to initialize map:', error);
@@ -1389,18 +1514,18 @@ onMounted(async () => {
 });
 
 
-watch(() => layoutStore.isMapFullscreen, () => {
+mapWatchStoppers.push(watch(() => layoutStore.isMapFullscreen, () => {
     updateMapSizeDuringLayoutTransition()
     applyFullscreenZoom()
-})
+}))
 
 // 进入强对流专题时收起雷达/地闪/输电线路图层，避免隐藏的图层继续留在地图上；
 // 退出专题时地区选择回到整个湖州
-watch(() => store.isConvectionMode, (isConvection) => {
+mapWatchStoppers.push(watch(() => store.isConvectionMode, (isConvection) => {
     if (isConvection) layerToolbarStore.clearActiveLayer()
     else mapControlStore.resetRegion()
     syncConvectionMapInset()
-})
+}))
 
 // 页面被 keep-alive 缓存后重新激活：DOM 重新插入文档，容器尺寸需要重新计算，
 // 否则地图会停留在旧尺寸上出现空白或错位。
@@ -1413,6 +1538,8 @@ onActivated(() => {
 
 // 组件卸载时清理地图实例，防止内存泄漏
 onUnmounted(() => {
+    mapWatchStoppers.forEach((stop) => stop())
+    mapWatchStoppers.length = 0
     resizeObserver?.disconnect();
     resizeObserver = null;
     pendingTimeouts.forEach((id) => window.clearTimeout(id))
@@ -1428,6 +1555,8 @@ onUnmounted(() => {
         window.clearTimeout(stationRefreshTimer)
         stationRefreshTimer = null
     }
+    const warningMap = getOpenLayersMap() as any
+    warningMap?.un?.('moveend', handleHomeWarningMapMove)
     warningRenderSerial += 1
     homeWarningSource?.clear(true)
     homeWarningSource = null

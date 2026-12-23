@@ -72,7 +72,7 @@ const props = defineProps<{
 }>()
 
 const timelinelist = computed(() => props.timeline.map(item => {
-  const duration = store.currentFactor.eleDuration[store.currentOptionIndex]
+  const duration = store.currentFactor?.eleDuration?.[store.currentOptionIndex] ?? ''
   const date = dayjs(item.dateTime)
   let time, day
 
@@ -214,7 +214,7 @@ const canPlay = computed(() => {
   if (store.isConvectionRadarLive) return timelinelist.value.length > 1
   // 雷达外推逐 6 分钟一帧，同样逐帧回放
   if (store.isConvectionRadarForecast) return timelinelist.value.length > 1
-  const duration = store.currentFactor.eleDuration[store.currentOptionIndex]
+  const duration = store.currentFactor?.eleDuration?.[store.currentOptionIndex] ?? ''
   return duration === 'H' && timelinelist.value.length > 1
 })
 

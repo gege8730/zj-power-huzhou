@@ -976,6 +976,12 @@ function createLightningTooltipElement() {
   return element
 }
 
+function readElectricCoordinate(value: unknown): number {
+  if (value === null || value === undefined) return NaN
+  const text = String(value).trim()
+  return text === '' ? NaN : Number(text)
+}
+
 function createElectricLineFeatures(
   list: ElectricLineItem[],
   selectedCategories: ElectricLineCategoryKey[],
@@ -993,8 +999,8 @@ function createElectricLineFeatures(
     const points = line.data
       .map((point) => ({
         source: point,
-        lng: Number(point.longitude ?? point.longtitude),
-        lat: Number(point.latitude),
+        lng: readElectricCoordinate(point.longitude ?? point.longtitude),
+        lat: readElectricCoordinate(point.latitude),
       }))
       .filter((point) => Number.isFinite(point.lng) && Number.isFinite(point.lat))
 

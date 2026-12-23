@@ -372,7 +372,7 @@ const handleToolMouseLeave = (name: string) => {
   right: 0;
   /* 父级 .left-stack 是 pointer-events:none 的整幅定位层，这里必须显式收回事件，否则翻帧按钮点不动 */
   pointer-events: auto;
-  width:clamp(17.4rem, 16vw, 16.2rem);
+  width: 17.4rem;
   min-width: 0;
   height: clamp(1.86rem, 2.65vh, 2.18rem);
   display: inline-flex;

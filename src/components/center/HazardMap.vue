@@ -202,7 +202,11 @@ const syncRiskFeatures = () => {
   if (!riskSource) return
   const features: Feature<Geometry>[] = []
   props.counties.forEach((item) => {
-    const source = countyFeatureMap.get(Number(item.adcode))
+    const adcode = Number(item.adcode)
+    const shortCode = String(item.adcode ?? '').trim().slice(0, 6)
+    // 区县边界 GeoJSON 用 9 位 adcode，接口给 6 位；两套键都试一遍
+    const source = countyFeatureMap.get(adcode)
+      ?? (shortCode ? countyFeatureMap.get(Number(`${shortCode}000`)) ?? countyFeatureMap.get(Number(shortCode)) : undefined)
     if (!source) return
     const feature = source.clone()
     feature.setProperties({ adcode: item.adcode, name: item.name, city: item.city, level: item.level })

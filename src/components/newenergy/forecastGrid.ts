@@ -132,10 +132,23 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
     // 没有资料时也铺出「今天起 N 天」的胶囊，保证空态下页面结构与有资料时一致
     if (!first) return buildDays(dayjs().startOf('day'), options.dayCount)
     const issue = parsePtime(first.ptime)
-    const start = options.dayStart === 'issue'
+    const issueStart = options.dayStart === 'issue'
       ? issue.startOf('day')
       : issue.add(1, 'day').startOf('day')
-    return buildDays(start, options.dayCount)
+    const today = dayjs().startOf('day')
+    // 起报时间可能早于今天（WSP 最新起报仍未更新），日期胶囊从今天（不早于起报日）铺起
+    const start = issueStart.isAfter(today) ? issueStart : today
+    // 至少铺满 dayCount 天；资料覆盖更远时（如 WSP 14 天）一直铺到最后一个有资料的日期
+    const minEnd = start.add(options.dayCount - 1, 'day')
+    const lastDayKey = allTicks.value.reduce(
+      (max, tick) => (tick.dayKey && tick.dayKey > max ? tick.dayKey : max),
+      '',
+    )
+    const lastDataDay = lastDayKey
+      ? dayjs(`${lastDayKey.slice(0, 4)}-${lastDayKey.slice(4, 6)}-${lastDayKey.slice(6, 8)}`)
+      : null
+    const end = lastDataDay && lastDataDay.isAfter(minEnd) ? lastDataDay : minEnd
+    return buildDays(start, end.diff(start, 'day') + 1)
   })
 
   /** 有资料的日期集合，用于判断选中日期是「缺资料」还是「真没数据」 */
@@ -215,7 +228,15 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
     options.error.value = ''
     try {
       const list = await options.fetchList()
-      files.value = [...(list ?? [])].sort((a, b) => a.validTime - b.validTime)
+      // 接口按 ptime 过滤时可能返回多个起报批次：只保留最新一批，避免同一时次出现重复刻度
+      const allFiles = [...(list ?? [])]
+      const latestPtime = allFiles.reduce(
+        (latest, file) => (String(file.ptime) > latest ? String(file.ptime) : latest),
+        '',
+      )
+      files.value = allFiles
+        .filter((file) => !latestPtime || String(file.ptime) === latestPtime)
+        .sort((a, b) => a.validTime - b.validTime)
       if (!files.value.length) {
         grid.value = null
         // 空态也让日期胶囊停在第一天上，时间轴骨架才有归属
@@ -242,6 +263,7 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
       grid.value = null
       return
     }
+    const current = ++serial
     const cached = cache.get(file.filePath)
     if (cached) {
       // 上一次请求已被这次切换作废，它的 finally 不会再清标志，这里补一次
@@ -251,7 +273,6 @@ export function createForecastProduct(options: ForecastProductOptions): Forecast
       return
     }
 
-    const current = ++serial
     loading.value = true
     options.error.value = ''
     try {
@@ -312,7 +333,12 @@ function buildDays(start: Dayjs, count: number): ForecastDay[] {
  * 用相邻两个时次的差值同时比对「按分钟」和「按小时」两种解释，命中哪种就用哪种。
  */
 function detectMinuteBasedValidTime(files: NafpGridFile[], stepMinutes: number) {
-  if (files.length < 2) return stepMinutes < 60
+  if (files.length < 2) {
+    // 单文件无法比差值：WSP 总云按分钟（60、120…），EC/SCMOC 按小时（≤48）
+    const firstValidTime = Number(files[0]?.validTime)
+    if (Number.isFinite(firstValidTime) && firstValidTime > 48) return true
+    return stepMinutes < 60
+  }
   const delta = Math.abs(files[1].validTime - files[0].validTime)
   if (delta <= 0) return stepMinutes < 60
   // 差值本身就是步长（分钟）：WSP 的 60 / 15

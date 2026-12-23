@@ -71,6 +71,9 @@ export const useWarningStore = defineStore('warning', () => {
   /** 加载状态 */
   const loading = ref(false)
 
+  /** 最近一次拉取是否失败：失败时仍返回空数组以便调用方降级，但调用方可据此走统计兜底 */
+  const loadFailed = ref(false)
+
   /**
    * 首页 mount、onActivated、WeatherWarningNotice 可能几乎同时请求同一份预警，
    * 这里用进行中的 Promise 缓存 + 结果缓存 + 脏标记去重，避免重复打接口。
@@ -117,11 +120,13 @@ export const useWarningStore = defineStore('warning', () => {
         const res = await getWarn({ area })
         warnings.value = normalizeWarningList((res as any)?.DS ?? res)
         cachedResults.set(area, warnings.value)
+        loadFailed.value = false
         return warnings.value
       } catch (error) {
         console.error('预警接口请求失败:', error)
         warnings.value = []
-        cachedResults.set(area, [])
+        // 失败结果不写入缓存，下次调用可重试；同时标记失败供首页降级到发布统计
+        loadFailed.value = true
         return warnings.value
       } finally {
         loading.value = false
@@ -185,6 +190,7 @@ export const useWarningStore = defineStore('warning', () => {
     dialogVisible,
     showNoticeIcons,
     loading,
+    loadFailed,
     loadWarnings,
     refreshWarnings,
     openWarning,

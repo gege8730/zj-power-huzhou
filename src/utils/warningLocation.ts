@@ -74,11 +74,15 @@ export function parseCircleCenter(raw?: string | null): [number, number] | null 
   if (!raw) return null
   const numbers = readNumbers(String(raw))
   if (numbers.length < 3) return null
-  // 前两个数字可能是「半径 + 经度」，从第 0 位开始逐对试，第一个落在合理区间的就是圆心
+  // 标准格式是「半径 经度 纬度」，圆心从第 1 位开始；个别厂商省略半径时才回退到第 0 位
   const candidates: Array<[number, number]> = []
-  for (let i = 0; i + 1 < numbers.length; i += 1) {
+  for (let i = 1; i + 1 < numbers.length; i += 1) {
     const point = toLonLat(numbers[i], numbers[i + 1])
     if (point) candidates.push(point)
+  }
+  if (candidates.length === 0) {
+    const first = toLonLat(numbers[0], numbers[1])
+    if (first) candidates.push(first)
   }
   return candidates[0] ?? null
 }
@@ -104,8 +108,8 @@ export function parseCircle(raw?: string | null): { center: [number, number]; ra
   if (!raw) return null
   const numbers = readNumbers(String(raw))
   if (numbers.length < 3) return null
-  // 第一个能判定成经纬度的数对就是圆心，它前面紧邻的数字即半径
-  for (let i = 0; i + 1 < numbers.length; i += 1) {
+  // 第一个能判定成经纬度的数对就是圆心，它前面紧邻的数字即半径（「半径 经度 纬度」从第 1 位起试）
+  for (let i = 1; i + 1 < numbers.length; i += 1) {
     const center = toLonLat(numbers[i], numbers[i + 1])
     if (!center) continue
     const radiusRaw = numbers[i - 1]
@@ -113,6 +117,11 @@ export function parseCircle(raw?: string | null): { center: [number, number]; ra
       ? (radiusRaw > 500 ? radiusRaw : radiusRaw * 1000)
       : 10000
     return { center, radiusMeters }
+  }
+  // 没有半径前缀时退回第 0 位配对
+  for (let i = 0; i + 1 < numbers.length; i += 1) {
+    const center = toLonLat(numbers[i], numbers[i + 1])
+    if (center) return { center, radiusMeters: 10000 }
   }
   return null
 }

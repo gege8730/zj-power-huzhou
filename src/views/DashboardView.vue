@@ -39,7 +39,7 @@ import MapStage from '../components/center/MapStage.vue'
 import RightSidebar from '../components/right/RightSidebar.vue'
 import PdfPreviewDialog from '../components/common/PdfPreviewDialog.vue'
 import rawMock from '../mock/dashboard.json'
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getTimeList, hzSmailDay, getDqByHz, getLongWeaHz, getShortTermWarning, getTyphoonReportList, getThreeHourWea, getShortWea, getImpWea, getWarningReleaseStatistics, getEffectiveWarningSignals } from '@/api/weather'
 import type { DashboardMock, MaterialFile } from '../types/dashboard'
 import { summarizeWarningAreas } from '@/utils/warningArea'
@@ -91,21 +91,60 @@ const mediumForecastText = ref('')
 /** 短临/短期两个面板各自接口返回的更新时间 */
 const shortUpdateTime = ref('')
 const mediumUpdateTime = ref('')
+// 长天气现象及降水类型优先，避免被其中的短词或背景天气截获。
+const weatherIconCodes: Array<[string, number]> = [
+  ['雷阵雨并伴有冰雹', 5],
+  ['雷阵雨', 4],
+  ['雷', 4],
+  ['大暴到特大暴雨', 25],
+  ['暴到大暴雨', 24],
+  ['大到暴雨', 23],
+  ['中到大雨', 22],
+  ['小到中雨', 21],
+  ['特大暴雨', 12],
+  ['大暴雨', 11],
+  ['暴雨', 10],
+  ['大雨', 9],
+  ['中雨', 8],
+  ['小雨', 7],
+  ['阵雨', 3],
+  ['冻雨', 19],
+  ['雨夹雪', 6],
+  ['雨', 7],
+  ['大到暴雪', 28],
+  ['中到大雪', 27],
+  ['小到中雪', 26],
+  ['暴雪', 17],
+  ['大雪', 16],
+  ['中雪', 15],
+  ['小雪', 14],
+  ['阵雪', 13],
+  ['雪', 14],
+  ['强沙尘暴', 31],
+  ['沙尘暴', 20],
+  ['浮尘', 29],
+  ['扬沙', 30],
+  ['雾', 18],
+  ['霾', 53],
+  ['阴', 2],
+  ['多云', 1],
+  ['晴', 0],
+]
+
+function findWeatherIcon(text: string) {
+  const t = String(text || '')
+  return weatherIconCodes.find(([name]) => t.includes(name))
+}
+
 /** 把接口长句（如「阴有时有小雨」「下午到夜里中雨」）归一为短天气现象词，避免面板列内换行挤压 */
 function normalizeWeatherText(text: string): string {
   const t = String(text || '')
-  if (t.includes('雷')) return '雷阵雨'
-  if (t.includes('暴雨')) return '暴雨'
-  if (t.includes('大雨')) return '大雨'
-  if (t.includes('中雨')) return '中雨'
-  if (t.includes('小雨')) return '小雨'
-  if (t.includes('雨')) return '小雨'
-  if (t.includes('雪')) return '雪'
-  if (t.includes('雾')) return '雾'
-  if (t.includes('霾')) return '霾'
-  if (t.includes('阴')) return '阴'
-  if (t.includes('多云')) return '多云'
-  if (t.includes('晴')) return '晴'
+  const match = findWeatherIcon(t)
+  if (match) {
+    if (match[0] === '雷') return '雷阵雨'
+    if (match[0] === '雨') return '小雨'
+    return match[0]
+  }
   return t.trim().slice(0, 4) || '多云'
 }
 /** 风向长句（如「西北风到偏东风」「偏东风转东北风」）归一为单个短风向，避免列内挤压 */
@@ -117,20 +156,7 @@ function normalizeWindText(text: string): string {
 }
 /** 天气文字 -> 中国气象 ww 代码，用于本地生成图标 URL */
 function weatherIconCode(text: string): number {
-  const t = normalizeWeatherText(text)
-  if (t.includes('雷')) return 4
-  if (t.includes('暴雨')) return 10
-  if (t.includes('大雨')) return 9
-  if (t.includes('中雨')) return 8
-  if (t.includes('小雨')) return 7
-  if (t.includes('雨')) return 7
-  if (t.includes('雪')) return 11
-  if (t.includes('雾')) return 15
-  if (t.includes('霾')) return 18
-  if (t.includes('阴')) return 2
-  if (t.includes('多云')) return 1
-  if (t.includes('晴')) return 0
-  return 1
+  return findWeatherIcon(text)?.[1] ?? 1
 }
 /** 按天气文字与时段生成 smart.zj121.com 图标 URL（与 mock 图标体系一致） */
 function weatherIconUrl(text: string, period: 'day' | 'night'): string {
@@ -434,7 +460,7 @@ const initAppData = async () => {
     // getWarningReleaseStatistics 实测稳定 2s 以上（其余接口 30~500ms），且只在
     // 「当前预警」接口失败时用于兜底统计，因此移出首屏并发，改到下面的失败分支按需补拉，
     // 不再让一个兜底接口拖慢整块面板数据的返回。
-    const [similarRes, dqRes, forecastRes, typhoonReportRes, threeHourRes, shortWeaRes, impWeaRes, warnNowRes] = await Promise.allSettled([
+    const [similarRes, dqRes, forecastRes, typhoonReportRes, threeHourRes, shortWeaRes, impWeaRes, warnNowRes, _shortWarningRes] = await Promise.allSettled([
       hzSmailDay({ type: 'month' }),
       getDqByHz(),
       getLongWeaHz(),
@@ -602,12 +628,12 @@ const initAppData = async () => {
 
     // 湖州气象预警：与地图上方预警图标同源（warningNow，按湖州本地及下属区县取），
     // tab 按影响程度统计，列表按灾种（info.disaName）汇总，红/橙/黄/蓝 tab 下只列该级别的灾种。
-    const liveWarnings = warnNowRes.status === 'fulfilled'
+    const liveWarnings = warnNowRes.status === 'fulfilled' && !warningStore.loadFailed
       ? (((warnNowRes.value as any) || []) as any[]).map((item) => item?.alert || item).filter(Boolean)
       : []
     // 预警接口会连带下发非气象灾种的「风险」类条目，面板列表与统计都不需要它，这里统一剔除
     const panelWarnings = liveWarnings.filter((item) => !isExcludedWarning(readWarningName(item)))
-    if (warnNowRes.status === 'fulfilled') {
+    if (warnNowRes.status === 'fulfilled' && !warningStore.loadFailed) {
       const severityKey: Record<string, string> = { Red: 'red', Orange: 'orange', Yellow: 'yellow', Blue: 'blue' }
       const severityCount: Record<string, number> = { red: 0, orange: 0, yellow: 0, blue: 0 }
       /** 灾种汇总：all 是全量，其余按影响程度分组 */
@@ -732,19 +758,37 @@ onActivated(() => {
 
 /** 实况要素分析预取：空闲时触发，同一时刻只排一次，避免与地图首帧争抢并发连接 */
 let idlePrefetchHandle: number | null = null
+let idlePrefetchMode: 'idle' | 'timeout' | null = null
+function cancelIdlePrefetchAnalysis() {
+  if (idlePrefetchHandle === null) return
+  if (idlePrefetchMode === 'idle') window.cancelIdleCallback?.(idlePrefetchHandle)
+  else window.clearTimeout(idlePrefetchHandle)
+  idlePrefetchHandle = null
+  idlePrefetchMode = null
+}
 function scheduleIdlePrefetchAnalysis() {
   if (typeof window === 'undefined') return
   if (idlePrefetchHandle !== null) return
-  idlePrefetchHandle = window.requestIdleCallback
-    ? window.requestIdleCallback(() => {
-        idlePrefetchHandle = null
-        void factorAnalysisStore.prefetchDefaultAnalysis()
-      }, { timeout: 3000 })
-    : window.setTimeout(() => {
-        idlePrefetchHandle = null
-        void factorAnalysisStore.prefetchDefaultAnalysis()
-      }, 1200)
+  if (window.requestIdleCallback) {
+    idlePrefetchMode = 'idle'
+    idlePrefetchHandle = window.requestIdleCallback(() => {
+      idlePrefetchHandle = null
+      idlePrefetchMode = null
+      void factorAnalysisStore.prefetchDefaultAnalysis()
+    }, { timeout: 3000 })
+  } else {
+    idlePrefetchMode = 'timeout'
+    idlePrefetchHandle = window.setTimeout(() => {
+      idlePrefetchHandle = null
+      idlePrefetchMode = null
+      void factorAnalysisStore.prefetchDefaultAnalysis()
+    }, 1200)
+  }
 }
+
+onUnmounted(() => {
+  cancelIdlePrefetchAnalysis()
+})
 
 /**
  * 场景切换 / 要素切换都会触发色标 + 时间轴重载。两类 watch 用同一条防抖链，

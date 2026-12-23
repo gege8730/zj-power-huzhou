@@ -54,7 +54,7 @@
                   <div class="file-list-title"><img src="../../assets/home/doc.png" alt="">文件列表</div>
                   <div
                     v-for="file in files"
-                    :key="file.name"
+                    :key="file.filePath || file.name"
                     class="file-item"
                     :title="`预览文件：${file.name}`"
                     @click="handleFileClick(file)"
@@ -65,8 +65,8 @@
                     <span class="file-name">{{ file.name }}</span>
                     <button
                       class="file-download"
-                      :disabled="downloadingFiles.has(file.name)"
-                      :title="downloadingFiles.has(file.name) ? '下载中…' : '下载文件'"
+                      :disabled="downloadingFiles.has(file.filePath || file.name)"
+                      :title="downloadingFiles.has(file.filePath || file.name) ? '下载中…' : '下载文件'"
                       @click.stop="handleDownload(file)"
                     >
                       <img src="../../assets/queryPivot/download.png" alt="">
@@ -106,7 +106,7 @@
       </div>
       <template #footer>
         <el-button @click="previewVisible = false">关闭</el-button>
-        <el-button type="primary" :disabled="!previewFile?.filePath" :loading="downloadingFiles.has(previewFile?.name || '')" @click="previewFile && handleDownload(previewFile)">
+        <el-button type="primary" :disabled="!previewFile?.filePath" :loading="downloadingFiles.has(previewFile ? (previewFile.filePath || previewFile.name) : '')" @click="previewFile && handleDownload(previewFile)">
           下载文件
         </el-button>
       </template>
@@ -155,7 +155,12 @@ function onEnter(el: Element, done: () => void) {
     target.style.transition = 'height 0.32s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.32s ease'
     target.style.height = target.scrollHeight + 'px'
     target.style.opacity = '1'
+    let finished = false
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
     const finish = () => {
+      if (finished) return
+      finished = true
+      if (fallbackTimer) clearTimeout(fallbackTimer)
       target.style.transition = ''
       target.style.height = ''
       target.style.overflow = ''
@@ -164,7 +169,7 @@ function onEnter(el: Element, done: () => void) {
     }
     target.addEventListener('transitionend', finish, { once: true })
     // 兜底
-    setTimeout(finish, 360)
+    fallbackTimer = setTimeout(finish, 360)
   })
 }
 
@@ -178,7 +183,12 @@ function onLeave(el: Element, done: () => void) {
   target.style.transition = 'height 0.32s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.32s ease'
   target.style.height = '0'
   target.style.opacity = '0'
+  let finished = false
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
   const finish = () => {
+    if (finished) return
+    finished = true
+    if (fallbackTimer) clearTimeout(fallbackTimer)
     target.style.transition = ''
     target.style.height = ''
     target.style.overflow = ''
@@ -186,7 +196,7 @@ function onLeave(el: Element, done: () => void) {
     done()
   }
   target.addEventListener('transitionend', finish, { once: true })
-  setTimeout(finish, 360)
+  fallbackTimer = setTimeout(finish, 360)
 }
 
 const queryPivotStore = useQueryPivotStore()
@@ -220,18 +230,20 @@ const fileListProdCode = computed(() =>
   queryPivotStore.activePrimary === 'today' ? 'forecast_zip' : 'result_zip',
 )
 
-// 文件列表的时间范围：最近 7 天（今天往前推 7 天到今天）
-const fileListTimeRange = computed(() => ({
-  startTime: dayjs().subtract(7, 'day').format('YYYYMMDD000000'),
-  endTime: dayjs().format('YYYYMMDD000000'),
-}))
+// 文件列表的时间范围：最近 7 天（今天往前推 7 天到今天结束），每次拉取时实时计算
+function fileListTimeRange() {
+  return {
+    startTime: dayjs().subtract(7, 'day').format('YYYYMMDD000000'),
+    endTime: dayjs().format('YYYYMMDD235959'),
+  }
+}
 
 async function loadFileList() {
   const currentRequest = ++fileListRequestId
   try {
     const res = await getForecastData({
       prodCode: fileListProdCode.value,
-      ...fileListTimeRange.value,
+      ...fileListTimeRange(),
     })
     if (currentRequest !== fileListRequestId) return
     const list = Array.isArray(res.DS) ? res.DS : []
@@ -239,7 +251,8 @@ async function loadFileList() {
       const raw = item as Record<string, unknown>
       const filePath = String(raw.filePath ?? '')
       const ptime = String(raw.ptime ?? '')
-      return { name: ptime.slice(0, 8), filePath }
+      // 文件名带完整起报时次，避免同一天多个时次重名导致 key/下载状态串扰
+      return { name: ptime || filePath, filePath }
     })
   } catch (error) {
     console.error(error)
@@ -288,9 +301,13 @@ function setDownloading(name: string, downloading: boolean) {
   downloadingFiles.value = next
 }
 
+const downloadKey = (file: FileItem) => file.filePath || file.name
+
 const handleDownload = async (file: FileItem) => {
-  if (!file.filePath || downloadingFiles.value.has(file.name)) return
-  setDownloading(file.name, true)
+  if (!file.filePath) return
+  const key = downloadKey(file)
+  if (downloadingFiles.value.has(key)) return
+  setDownloading(key, true)
   try {
     const blob = await downloadSJPGMoShiFile({
       filePath: file.filePath.replace(/\//g, '@'),
@@ -302,12 +319,13 @@ const handleDownload = async (file: FileItem) => {
     document.body.appendChild(a)
     a.click()
     a.remove()
-    URL.revokeObjectURL(url)
+    // 延迟释放，避免部分浏览器在下载开始前就撤销 blob URL
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
     ElMessage.success(`开始下载：${file.name}`)
   } catch (error) {
     ElMessage.error(`下载失败：${(error as Error)?.message || '请求失败'}`)
   } finally {
-    setDownloading(file.name, false)
+    setDownloading(downloadKey(file), false)
   }
 }
 
